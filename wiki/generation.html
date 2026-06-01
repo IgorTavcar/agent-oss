@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Generation & ReAct · Quarq Agent Wiki</title>
+<meta name="description" content="generate_response_node is Quarq's final-answer node: it assembles a layered system prompt (identity persona + disciplined grounding/CoT rules), forces">
+<meta name="generator" content="quarq-wiki">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"TechArticle","headline":"Generation & ReAct - Quarq Agent","description":"generate_response_node is Quarq's final-answer node: it assembles a layered system prompt (identity persona + disciplined grounding/CoT rules), forces","about":"Quarq Agent codebase","isPartOf":{"@type":"WebSite","name":"Quarq Agent Wiki"},"keywords":"generate_response_node, identity_instruction, JSON answer contract, REQUIRED_DATA protocol, Disciplined chain-of-thought (<thinking>), ReAct tool loop, Forced stop / text generation, Answer-style hints"}
+</script>
+</head>
+<body data-page="generation">
+<div class="scrim"></div>
+<aside id="sidebar"></aside>
+<div class="page">
+  <header id="topbar">
+    <button id="menu-toggle" aria-label="Toggle navigation">&#9776;</button>
+    <nav id="breadcrumb"></nav>
+    <div id="search-box">
+      <input id="search-input" type="search" placeholder="Search the wiki...  (press /)" autocomplete="off" spellcheck="false">
+      <div id="search-results"></div>
+    </div>
+    <button id="theme-toggle" aria-label="Toggle theme">&#9728;&#65039;</button>
+  </header>
+  <div class="content"><div class="content-grid">
+    <main class="content-inner">
+<div class="page-title-wrap">
+  <div class="eyebrow">Reasoning</div>
+  <h1>Generation &amp; ReAct</h1>
+  <p class="lead">How Quarq turns retrieved memories into a grounded, JSON-contracted answer &mdash; with a ReAct tool loop, disciplined chain-of-thought, and a REQUIRED_DATA self-correction fallback.</p>
+  <div class="tag-row">
+    <span class="badge badge--type"><code class="fileref">agent.py:1954</code></span>
+    <span class="badge badge--concept">generate_response_node</span>
+    <span class="badge badge--model">gpt-4.1</span>
+    <span class="badge badge--concept">ReAct loop (max 5)</span>
+    <span class="badge badge--concept">REQUIRED_DATA fallback</span>
+    <span class="badge badge--type">temperature=0 JSON contract</span>
+  </div>
+</div>
+
+<section id="overview">
+  <h2 id="overview-h">Overview</h2>
+  <div class="summary">
+    <p><code>generate_response_node</code> is Quarq's terminal LangGraph node: the last hop before the answer reaches the user. It assembles a two-layer prompt (an identity/persona <code>SystemMessage</code> plus a grounded, rule-heavy <code>HumanMessage</code>), invokes <span class="badge badge--model">gpt-4.1</span> at <code>temperature=0</code>, and demands the model end its output with a strict JSON object <code>{agent_response, flags, hyde_queries}</code> preceded by a disciplined <code>&lt;thinking&gt;</code> block. When skills are selected it runs a bounded <a href="tool-system.html#overview">ReAct tool loop</a>; when the model flags missing data it runs a single <a href="self-correcting-retrieval.html#overview">REQUIRED_DATA self-correction</a> pass.</p>
+  </div>
+  <p>The node has <strong>three mutually exclusive entry paths</strong> that all converge on the same JSON-parse + fallback + learning tail: a memory-ingestion short-circuit (no LLM), a ReAct loop (tool-bound LLM), and a plain single-call path. After producing the answer it fires <a href="learning-pipeline.html#overview">background learning</a> fire-and-forget and writes token metrics into state. The graph wiring is flat &mdash; <code class="fileref">agent.py:3522</code> shows <code>route_tools &rarr; generate_response &rarr; END</code> with no conditional edge back, so all self-correction stays inside this one node.</p>
+  <pre class="mermaid">flowchart TD
+  RT[route_tools] --&gt;|selected_skills| GR[generate_response_node]
+  GR --&gt; ING{ingestion?}
+  ING --&gt;|yes| ACK[synthesize ACK, no LLM]
+  ING --&gt;|skills| LOOP[ReAct loop max 5]
+  ING --&gt;|else| ONE[single gen_llm call]
+  LOOP --&gt; PARSE[extract_json_block]
+  ONE --&gt; PARSE
+  ACK --&gt; PARSE
+  PARSE --&gt; FLAG{REQUIRED_DATA?}
+  FLAG --&gt;|yes| FB[re-search + 2nd pass]
+  FLAG --&gt;|no| OUT[final_output]
+  FB --&gt; OUT
+  OUT --&gt; LEARN[fire-and-forget learning]
+  OUT --&gt; END[END]</pre>
+</section>
+
+<section id="concepts">
+  <h2 id="concepts-h">Key Concepts</h2>
+  <dl class="deflist">
+    <dt>generate_response_node</dt>
+    <dd>Async LangGraph node (<code class="fileref">agent.py:1954</code>) that builds the prompt, runs the LLM (optionally with tools), parses the JSON answer, optionally re-retrieves on REQUIRED_DATA, and fires background learning. Terminal node: <code>route_tools &rarr; generate_response &rarr; END</code> (<code class="fileref">agent.py:3522</code>).</dd>
+    <dt>identity_instruction</dt>
+    <dd>Persona block (<code class="fileref">agent.py:1995</code>) interpolating <code>agent_name</code>, <code>personality</code>, <code>use_cases</code>, optional <code>custom_prompt</code>, and <code>CURRENT SYSTEM DATE/TIME</code>, sourced from <code>AGENT_CONFIG_CACHE</code> (env-driven, lazily loaded at <code class="fileref">agent.py:1967</code>).</dd>
+    <dt>JSON answer contract</dt>
+    <dd>The model must end its output with a JSON object <code>{"agent_response", "flags", "hyde_queries"}</code>. <code>agent_response</code> is the user-facing answer; <code>flags</code> may contain <code>"REQUIRED_DATA"</code>; <code>hyde_queries</code> are exactly 3 keyword probes (max 2-3 words each) for fallback retrieval. Defined at <code class="fileref">agent.py:2060</code>. See the <a href="prompts.html#overview">Prompt Catalog</a>.</dd>
+    <dt>REQUIRED_DATA protocol</dt>
+    <dd>Skepticism contract (<code class="fileref">agent.py:2017</code>) instructing the model to leave <code>agent_response</code> empty, add <code>REQUIRED_DATA</code> to <code>flags</code>, and emit exactly 3 keyword <code>hyde_queries</code> when context has gaps: missing variables, scope mismatch, broad-vs-specific gaps, unresolved references, or ambiguous/cross-contaminated entities. Owned by <a href="self-correcting-retrieval.html#overview">Self-Correcting Retrieval</a>.</dd>
+    <dt>Disciplined chain-of-thought (&lt;thinking&gt;)</dt>
+    <dd>An 8-step verification scaffold (<code class="fileref">agent.py:2180</code>) requiring a Target + <code>target_nouns</code>, a &le;25-row Evidence table (ACCEPT/REJECT, memory type, temporal role), accepted targets, timeline analysis, anchor selection, calculation, final check, and conclusion. Stripped from the final answer before display.</dd>
+    <dt>ReAct tool loop</dt>
+    <dd>When skills are selected, <code>gen_llm</code> is bound to tools and invoked in a <code>while</code> loop up to <code>MAX_ITERATIONS = 5</code> (<code class="fileref">agent.py:2289</code>); each iteration executes returned <code>tool_calls</code>, appends <code>ToolMessage</code>s, and re-invokes until the model returns no tool calls.</dd>
+    <dt>Forced stop / text generation</dt>
+    <dd>If iteration reaches <code>MAX_ITERATIONS</code> (<code class="fileref">agent.py:2350</code>), a <code>SystemMessage</code> orders the model to stop calling tools, and a final <code>gen_llm.ainvoke</code> (no tools bound) produces the user-facing text &mdash; preventing infinite tool loops.</dd>
+    <dt>Answer-style hints</dt>
+    <dd>Conditional guidance strings appended to the user prompt: <code>preference_answer_hint</code>, <code>knowledge_update_answer_hint</code>, <code>assistant_recall_answer_hint</code>, and (benchmark-only) <code>benchmark_span_aggregation_hint</code> (<code class="fileref">agent.py:2069</code>), steering tone and temporal interpretation per question type.</dd>
+    <dt>Token metrics accounting</dt>
+    <dd><code>get_token_metrics</code> (<code class="fileref">agent.py:937</code>) reads LangChain <code>usage_metadata</code> (or <code>response_metadata.token_usage</code> fallback); <code>in_tokens</code>/<code>out_tokens</code> are summed across the ReAct loop, forced-stop, and fallback calls, then written to <code>state["metrics"]</code> as <code>generation_in</code>/<code>generation_out</code>.</dd>
+  </dl>
+</section>
+
+<section id="implementation">
+  <h2 id="implementation-h">Implementation Highlights</h2>
+
+  <h3 id="two-layer-prompt">Two-layer prompt: persona system message + grounded user message</h3>
+  <p>The <code>SystemMessage</code> carries the identity persona, the TOOL USE PROTOCOL, the full REQUIRED_DATA/HyDE contract, and the FINAL OUTPUT FORMAT schema (<code class="fileref">agent.py:2007</code>). The <code>HumanMessage</code> (<code>final_user_prompt</code>, <code class="fileref">agent.py:2114</code>) carries the formatted semantic/episodic/procedural context, ~15 grounding rules, the MEMORY STATE RESOLUTION / CONFLICT / TEMPORAL ANCHOR rules, and the 8-step <code>&lt;thinking&gt;</code> scaffold. <code>chat_history</code> is spliced between them so prior turns persist. If a skill set <code>skill_markdown</code>, it is appended to the system instruction first (<code class="fileref">agent.py:2249</code>).</p>
+  <pre><code class="language-python">messages = (
+    [SystemMessage(content=system_instruction)]
+    + list(state["chat_history"])
+    + [HumanMessage(content=final_user_prompt)]
+)</code></pre>
+  <p class="caption">Message assembly: system persona + history + grounded user prompt &mdash; <code class="fileref">agent.py:2254</code></p>
+
+  <h3 id="three-paths">Three generation paths</h3>
+  <p>After assembly, the node branches on <code>is_memory_ingestion</code> and <code>selected_skills</code> (<code class="fileref">agent.py:2262</code>). Each path produces a <code>last_response</code> that the shared parse tail consumes.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Path</th><th>Trigger</th><th>LLM call</th><th>Can force-stop?</th></tr></thead>
+      <tbody>
+        <tr><td>Ingestion ACK</td><td><code>is_memory_ingestion_prompt</code> matches</td><td>None &mdash; hand-built <code>AIMessage</code></td><td>No</td></tr>
+        <tr><td>ReAct loop</td><td><code>selected_skills</code> non-empty</td><td><code>gen_llm.bind_tools(...)</code>, &le;5&times;</td><td>Yes</td></tr>
+        <tr><td>Normal</td><td>else</td><td><code>gen_llm.ainvoke</code> once</td><td>No</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 id="react-loop">ReAct loop bounded at 5 iterations with a forced-text escape</h3>
+  <p>Only runs when <a href="tool-system.html#overview">route_tools selected skills</a>. Each pass invokes the tool-bound LLM; if there are no <code>tool_calls</code> the loop breaks (the model has its final answer). Otherwise the <code>AIMessage</code> is appended, every <code>tool_call</code> is executed (with secure <code>user_id</code>/<code>channel_type</code> injected via <code>run_config</code> and an identity-cache-invalidation interceptor at <code class="fileref">agent.py:2320</code>), <code>ToolMessage</code>s are appended, and it loops. Hitting <code>MAX_ITERATIONS</code> triggers a forced final generation on the tool-unbound <code>gen_llm</code>.</p>
+  <pre><code class="language-python">MAX_ITERATIONS = 5  # Prevent infinite loops if the LLM gets stuck
+iteration = 0
+
+while iteration &lt; MAX_ITERATIONS:
+
+    # --- Pass 1: Intent &amp; Initial Tool Call ---
+    response = await llm_with_tools.ainvoke(messages)
+
+    # Track Tokens
+    m = get_token_metrics(response)
+    in_tokens += m["input"]
+    out_tokens += m["output"]
+    last_response = response
+
+    tool_calls = getattr(response, "tool_calls", None) or []
+
+    if not tool_calls:
+        break
+
+    messages.append(response)
+    ...
+    iteration += 1</code></pre>
+  <p class="caption">ReAct while-loop core &mdash; <code class="fileref">agent.py:2289</code></p>
+
+  <h3 id="json-parse">JSON parse with graceful text fallback</h3>
+  <p><code>extract_json_block</code> (<code class="fileref">agent.py:184</code>) strips <code>&lt;thinking&gt;</code> and code fences, then scans for the <em>last outermost</em> valid JSON object via <code>json.JSONDecoder().raw_decode</code>. On parse success <code>agent_response</code>/<code>flags</code>/<code>hyde_queries</code> are pulled; on no-JSON or exception it degrades to <code>extract_pure_text</code>. This makes the contract robust to a model that leaks prose or fences around the JSON.</p>
+  <pre><code class="language-python">raw_text = str(last_response.content)
+json_str = extract_json_block(raw_text)
+...
+try:
+    if json_str:
+        data = json.loads(json_str)
+        final_output = data.get("agent_response", "")
+        flags = data.get("flags", [])
+        dynamic_queries = data.get("hyde_queries", []) or []
+    else:
+        final_output = extract_pure_text(last_response)
+except Exception as e:
+    print(f"[JSON Parse Error] Falling back to raw text. {e}")
+    final_output = extract_pure_text(last_response)</code></pre>
+  <p class="caption">JSON extraction + fallback dispatch &mdash; <code class="fileref">agent.py:2379</code></p>
+
+  <h3 id="thinking-noun-mining">Mining target_nouns from &lt;thinking&gt; to widen recall</h3>
+  <p><code>extract_target_queries_from_thinking</code> (<code class="fileref">agent.py:265</code>) parses lines like <code>target_nouns:{museum}</code>, splits on <code>, ; |</code>, lowercases single words, and drops a stopword set (<code>action</code>, <code>after</code>, <code>count</code>, <code>date</code>, <code>total</code>, <code>when</code>, <code>where</code>, ...). These nouns are appended to the model's explicit <code>hyde_queries</code> (deduped, order-preserving) so the fallback search probes the bound target category even if the model's keyword queries were weak.</p>
+  <pre><code class="language-python">target_queries = extract_target_queries_from_thinking(raw_text)
+...
+if "REQUIRED_DATA" in flags and target_queries:
+    dynamic_queries = _dedupe_keep_order(list(dynamic_queries) + target_queries)</code></pre>
+  <p class="caption">Augment hyde_queries with thinking-derived target nouns &mdash; <code class="fileref">agent.py:2405</code></p>
+
+  <h3 id="required-data-fallback">REQUIRED_DATA fallback: targeted re-retrieval + second pass</h3>
+  <p>When <code>flags</code> contain <code>REQUIRED_DATA</code> and there are queries, the node fans out <code>semantic_db.search</code> and <code>episodic_db.search</code> per query at <code>top_k=20</code>, <code>threshold=0.28</code>. Results are deduped by <code>[ID: uuid]</code>, merged with the <strong>original</strong> context, recency-sorted (max 70 lines), and a fresh prompt with a strict CRITICAL OVERRIDE (no <code>REQUIRED_DATA</code> again, strict entity isolation) drives a second <code>gen_llm.ainvoke</code>.</p>
+  <pre><code class="language-python">fb_sem_tasks = [semantic_db.search(sq, top_k=20, threshold=0.28) for sq in dynamic_queries]
+fb_epi_tasks = [episodic_db.search(sq, top_k=20, threshold=0.28) for sq in dynamic_queries]
+
+fb_sem_results = await asyncio.gather(*fb_sem_tasks)
+fb_epi_results = await asyncio.gather(*fb_epi_tasks)</code></pre>
+  <p class="caption">Fallback fan-out search at threshold 0.28 &mdash; <code class="fileref">agent.py:2420</code></p>
+  <p>See <a href="retrieval-pipeline.html#overview">Retrieval Pipeline</a> for how the base <code>search</code> works and <a href="self-correcting-retrieval.html#overview">Self-Correcting Retrieval</a> for the full fallback protocol.</p>
+
+  <h3 id="token-accounting">Token accounting accumulates across every LLM call</h3>
+  <p><code>get_token_metrics</code> normalizes LangChain <code>usage_metadata</code> (preferred) or <code>response_metadata["token_usage"]</code> (fallback). <code>in_tokens</code>/<code>out_tokens</code> are <code>+=</code> accumulated across each ReAct iteration, the forced-stop call, and the fallback call (the normal no-tools path uses plain assignment since it is a single call). They are stored to <code>state["metrics"]</code> as <code>generation_in</code>/<code>generation_out</code> alongside a wall-clock timer.</p>
+  <pre><code class="language-python">current_metrics = state.get("metrics", {})
+current_metrics.update({"generation_in": in_tokens, "generation_out": out_tokens})</code></pre>
+  <p class="caption">Persisting token metrics into state &mdash; <code class="fileref">agent.py:2631</code></p>
+
+  <h3 id="background-learning">Background learning fired fire-and-forget</h3>
+  <p>Unless <code>skip_learning</code> is set (true in benchmark mode), the node spawns an <code>asyncio</code> task wrapping <a href="learning-pipeline.html#overview">background_memory_update</a>, gated by <code>LEARNING_SEMAPHORE</code> (max 4 concurrent DB saves, <code class="fileref">agent.py:99</code>) and tracked in the global <code>PENDING_LEARNING_TASKS</code> set with a done-callback that discards it. Crucially it passes the <strong>post-fallback</strong> <code>sem_ctx_to_save</code>/<code>epi_ctx_to_save</code> so learning sees the expanded context, keeping user-facing latency low.</p>
+  <pre><code class="language-python">async def bounded_learning():
+    async with LEARNING_SEMAPHORE:
+        await background_memory_update(
+            state["user_prompt"],
+            final_output,
+            sem_ctx_to_save,
+            epi_ctx_to_save,
+            state.get("procedural_context", ""),
+            state.get("current_date")
+        )
+
+task = asyncio.create_task(bounded_learning())
+PENDING_LEARNING_TASKS.add(task)
+task.add_done_callback(PENDING_LEARNING_TASKS.discard)</code></pre>
+  <p class="caption">Fire-and-forget bounded background learning &mdash; <code class="fileref">agent.py:2639</code></p>
+</section>
+
+<section id="deep">
+  <h2 id="deep-h">Deep Dive &amp; Edge Cases</h2>
+
+  <details>
+    <summary>Memory-ingestion short-circuit (no generation call)</summary>
+    <p>If <code>is_memory_ingestion_prompt</code> matches (the prompt starts with <code>"Review and remember this conversation history:"</code>, <code class="fileref">agent.py:244</code>), the generation LLM is skipped entirely; <code>last_response</code> is a hand-built <code>AIMessage</code> whose <code>agent_response</code> is the constant <code>MEMORY_INGESTION_ACK</code> (<code>"Yes, I have reviewed and remembered everything."</code>). This lets dataset-loading turns learn without spending a generation call.</p>
+    <pre><code class="language-python">if is_memory_ingestion:
+    last_response = AIMessage(
+        content=json.dumps(
+            {
+                "agent_response": MEMORY_INGESTION_ACK,
+                "flags": [],
+                "hyde_queries": [],
+            }
+        )
+    )</code></pre>
+    <p class="caption">Ingestion turns skip generation &mdash; <code class="fileref">agent.py:2264</code></p>
+  </details>
+
+  <details>
+    <summary>The forced-stop path uses gen_llm, not a separate "llm"</summary>
+    <p>The comment at <code class="fileref">agent.py:2354</code> reads "Unbind tools by using the plain <code>llm</code> so it is FORCED to output text", but the actual call is <code>final_response = await gen_llm.ainvoke(messages)</code>. The unbinding works because <code>gen_llm</code> itself was never tool-bound &mdash; only the local <code>llm_with_tools = gen_llm.bind_tools(...)</code> was. So re-invoking the base <code>gen_llm</code> guarantees a text-only response. The comment's wording is stale.</p>
+  </details>
+
+  <details>
+    <summary>Fallback override: strict entity isolation rules</summary>
+    <p>The second-pass prompt (<code class="fileref">agent.py:2458</code>) prepends a CRITICAL OVERRIDE that forbids re-flagging and enforces strict entity isolation: an EAGER MATCHING BAN (do not attach data from generic/unnamed entities to a named target), a CATEGORY MISMATCH DISCLOSURE rule for source/giver questions, and a PARTIAL QUALIFIER DISCLOSURE rule for aggregation questions. If the exact target is still missing its variables, the model must explicitly say the information is not enough rather than guess.</p>
+  </details>
+
+  <details>
+    <summary>Two scrub passes for &lt;thinking&gt;</summary>
+    <p>Both <code>extract_json_block</code> and <code>extract_pure_text</code> strip <code>&lt;thinking&gt;...&lt;/thinking&gt;</code>, and <code>final_output</code> is re-scrubbed with a DOTALL regex at <code class="fileref">agent.py:2619</code>: <code>re.sub(r"&lt;thinking&gt;.*?&lt;/thinking&gt;", "", final_output, flags=re.DOTALL)</code>. The redundancy guards against a model that emitted the JSON's <code>agent_response</code> with reasoning embedded inside it.</p>
+  </details>
+
+  <details>
+    <summary>State return shape</summary>
+    <p>The node returns four keys (<code class="fileref">agent.py:2656</code>): <code>final_response</code> (the scrubbed answer), <code>metrics</code> (with <code>generation_in</code>/<code>generation_out</code>), and the possibly-expanded <code>semantic_context</code>/<code>episodic_context</code> so downstream state reflects what the fallback retrieved. There is no conditional edge after the node &mdash; it goes straight to <code>END</code>.</p>
+  </details>
+</section>
+
+<section id="gotchas">
+  <h2 id="gotchas-h">Insights &amp; Gotchas</h2>
+
+  <div class="callout callout--design">
+    <p class="callout__title">Three mutually exclusive generation paths</p>
+    <p>The node branches: (1) memory-ingestion &rarr; synthesize ACK, no LLM; (2) <code>selected_skills</code> present &rarr; ReAct loop with tool-bound <code>gen_llm</code>; (3) else &rarr; single plain <code>gen_llm.ainvoke</code>. Only the ReAct path can hit the forced-stop. All three converge on the same JSON-parse + REQUIRED_DATA fallback block. <code class="fileref">agent.py:2262</code></p>
+  </div>
+
+  <div class="callout callout--gotcha">
+    <p class="callout__title">REQUIRED_DATA fallback can only fire once</p>
+    <p>The CRITICAL OVERRIDE prompt forbids the model from emitting <code>REQUIRED_DATA</code> a second time, and the fallback parse only reads <code>agent_response</code> (it ignores any new <code>flags</code>). So self-correction is exactly one extra retrieval+generation round-trip; if data is still missing the model must say so rather than loop. <code class="fileref">agent.py:2458</code></p>
+  </div>
+
+  <div class="callout callout--surprise">
+    <p class="callout__title">Comments reference Gemini despite using OpenAI gpt-4.1</p>
+    <p><code>get_token_metrics</code>' docstring says "LangChain AIMessage", <code>extract_pure_text</code> says "Gemini's complex list/dict response" (<code class="fileref">agent.py:166</code>), and the ReAct comment says "Pass 1: Intent". The actual configured model is <code>ChatOpenAI(model="gpt-4.1", temperature=0)</code> (<code class="fileref">agent.py:67</code>). The defensive list/dict content handling is vestigial from a multi-provider lineage &mdash; see <a href="evolution.html#overview">Agent Evolution</a>.</p>
+  </div>
+
+  <div class="callout callout--insight">
+    <p class="callout__title">benchmark_span_aggregation_hint is gated on channel_type == "benchmark"</p>
+    <p>Only in benchmark mode does the prompt get the temporal-consistency hint allowing inclusion of completed events whose narrative date is after the wrapper question timestamp. In normal channels this hint is the empty string (<code class="fileref">agent.py:2095</code>), so benchmark and production generation prompts differ. See <a href="benchmarks.html#overview">Benchmarks &amp; Eval</a> and <a href="temporal-reasoning.html#overview">Temporal Reasoning</a>.</p>
+  </div>
+
+  <div class="callout callout--tip">
+    <p class="callout__title">Fallback merges NEW results with ORIGINAL context, not just new</p>
+    <p><code>fallback_dedupe</code> is fed <code>fb_*_results</code> PLUS the original <code>sem_ctx_to_save</code>/<code>epi_ctx_to_save</code> (a noted fix at <code class="fileref">agent.py:2436</code>), so the second pass never loses the first pass's evidence &mdash; it only adds to it, then recency-caps at 70 lines.</p>
+  </div>
+
+  <div class="callout callout--note">
+    <p class="callout__title">Empty-answer guard substitutes a generic message</p>
+    <p>If <code>final_output</code> is empty after all parsing/scrubbing (e.g. tools ran but the JSON had an empty <code>agent_response</code>), a hardcoded "I have processed that request using my tools..." string is shown (<code class="fileref">agent.py:2621</code>). A legitimately empty answer is indistinguishable from a parse miss here.</p>
+  </div>
+
+  <div class="callout callout--warning">
+    <p class="callout__title">Unclosed &lt;thinking&gt; can leak reasoning</p>
+    <p>Every scrubber uses a <code>&lt;thinking&gt;.*?&lt;/thinking&gt;</code> regex. If the model omits the closing <code>&lt;/thinking&gt;</code> tag the regex won't match and the chain-of-thought could leak into the displayed answer. The strict JSON contract mitigates this but does not eliminate it.</p>
+  </div>
+</section>
+
+<section id="related">
+  <h2 id="related-h">Related</h2>
+  <div class="relbox">
+    <div>
+      <h4>Uses</h4>
+      <ul>
+        <li><a href="retrieval-pipeline.html#overview">Retrieval Pipeline</a> &mdash; the <code>search</code> the fallback re-runs at threshold 0.28</li>
+        <li><a href="tool-system.html#overview">Tool System &amp; Skills</a> &mdash; skills bound into the ReAct loop</li>
+        <li><a href="prompts.html#overview">Prompt Catalog</a> &mdash; the system + grounding prompts assembled here</li>
+        <li><a href="learning-pipeline.html#overview">Learning Pipeline</a> &mdash; <code>background_memory_update</code> fired after the answer</li>
+      </ul>
+    </div>
+    <div>
+      <h4>Used by</h4>
+      <ul>
+        <li><a href="architecture.html#overview">Architecture</a> &mdash; the terminal node of the StateGraph</li>
+        <li><a href="data-flow.html#overview">Request Lifecycle</a> &mdash; the final hop from context to answer</li>
+        <li><a href="benchmarks.html#overview">Benchmarks &amp; Eval</a> &mdash; produces the answer the judge scores</li>
+      </ul>
+    </div>
+    <div>
+      <h4>See also</h4>
+      <ul>
+        <li><a href="self-correcting-retrieval.html#overview">Self-Correcting Retrieval</a> &mdash; the REQUIRED_DATA protocol in depth</li>
+        <li><a href="temporal-reasoning.html#overview">Temporal Reasoning</a> &mdash; the anchor rules the prompt enforces</li>
+        <li><a href="quantitative-reasoning.html#overview">Quantitative Reasoning</a> &mdash; the ledger/aggregation grounding rules</li>
+        <li><a href="surprises.html#overview">Surprises &amp; Gotchas</a> &mdash; vestigial Gemini comments and more</li>
+      </ul>
+    </div>
+  </div>
+  <div class="pill-links">
+    <a href="self-correcting-retrieval.html#concepts">REQUIRED_DATA</a>
+    <a href="tool-system.html#concepts">Skills &amp; tools</a>
+    <a href="prompts.html#concepts">Grounding rules</a>
+    <a href="learning-pipeline.html#concepts">Background learning</a>
+    <a href="data-flow.html#implementation">Request trace</a>
+  </div>
+</section>
+    </main>
+    <nav id="toc"></nav>
+  </div></div>
+  <footer class="page-footer"></footer>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

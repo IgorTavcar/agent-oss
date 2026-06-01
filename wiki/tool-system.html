@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tool System & Skills · Quarq Agent Wiki</title>
+<meta name="description" content="Quarq's tool layer is a folder-convention skill registry (`tools/__init__.py::discover_skills`) feeding a two-stage progressive-disclosure router (`to">
+<meta name="generator" content="quarq-wiki">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"TechArticle","headline":"Tool System & Skills - Quarq Agent","description":"Quarq's tool layer is a folder-convention skill registry (`tools/__init__.py::discover_skills`) feeding a two-stage progressive-disclosure router (`to","about":"Quarq Agent codebase","isPartOf":{"@type":"WebSite","name":"Quarq Agent Wiki"},"keywords":"Progressive disclosure, Skill, discover_skills(), select_skills(), load_skill(), route_tools_node, ReAct loop, <FOLDER>_TOOLS convention"}
+</script>
+</head>
+<body data-page="tool-system">
+<div class="scrim"></div>
+<aside id="sidebar"></aside>
+<div class="page">
+  <header id="topbar">
+    <button id="menu-toggle" aria-label="Toggle navigation">&#9776;</button>
+    <nav id="breadcrumb"></nav>
+    <div id="search-box">
+      <input id="search-input" type="search" placeholder="Search the wiki...  (press /)" autocomplete="off" spellcheck="false">
+      <div id="search-results"></div>
+    </div>
+    <button id="theme-toggle" aria-label="Toggle theme">&#9728;&#65039;</button>
+  </header>
+  <div class="content"><div class="content-grid">
+    <main class="content-inner">
+<div class="page-title-wrap">
+  <div class="eyebrow">Capabilities</div>
+  <h1>Tool System &amp; Skills</h1>
+  <p class="lead">A zero-config skill registry plus a cheap single-shot router that loads full tool docs only for the skills a turn actually needs.</p>
+  <div class="tag-row">
+    <span class="badge badge--concept">Progressive Disclosure</span>
+    <span class="badge badge--model">gpt-4o-mini (router)</span>
+    <span class="badge badge--model">gpt-4.1 (generation)</span>
+    <span class="badge badge--warn">ReAct max 5</span>
+    <span class="badge">4 bundled skills</span>
+    <code class="fileref">tools/tool_manager.py</code>
+    <code class="fileref">tools/__init__.py</code>
+    <code class="fileref">agent.py:1902</code>
+  </div>
+</div>
+
+<section id="overview">
+  <h2 id="overview-h">Overview</h2>
+  <div class="summary">
+    <p>Quarq's tool layer is a folder-convention <strong>skill registry</strong> (<code class="fileref">tools/__init__.py</code>) feeding a two-stage <strong>progressive-disclosure router</strong> (<code class="fileref">tools/tool_manager.py</code>). A cheap <span class="badge badge--model">gpt-4o-mini</span> router (<code>select_skills</code>) sees only one-liner skill descriptions and emits zero or more skill names; the chosen skills' full <code>skill.md</code> is injected into the <span class="badge badge--model">gpt-4.1</span> generation prompt, and their bound tools are executed in a <a href="generation.html#concepts">ReAct loop</a> capped at 5 iterations (<code class="fileref">agent.py:2289</code>). Four skills ship today: <em>email</em>, <em>calendar</em>, <em>pdf_generator</em>, and <em>agent_identity_manager</em>.</p>
+  </div>
+  <p>Adding a skill is a pure drop-in: create a folder under <code>tools/</code> with a <code>skill.md</code> manifest and a <code>&lt;FOLDER&gt;_TOOLS</code> export — no central registry edit. The cost lever is the model split: the expensive generator only ever ingests docs for skills that survived the cheap router. The router node sits on the main <a href="architecture.html#overview">LangGraph StateGraph</a> between <a href="retrieval-pipeline.html#overview">memory retrieval</a> and <a href="generation.html#overview">generation</a>.</p>
+  <pre class="mermaid">flowchart LR
+  U[User turn] --&gt; R[route_tools_node]
+  R --&gt; S["select_skills()<br/>gpt-4o-mini"]
+  S --&gt; C[catalog: one-liners only]
+  S --&gt; CH{chosen skills?}
+  CH -- none --&gt; G[generate: no tools]
+  CH -- names --&gt; L["load_skill()<br/>full skill.md"]
+  L --&gt; G2[generate_response_node<br/>gpt-4.1 + bound tools]
+  G2 --&gt; RE["ReAct loop (max 5)"]
+  RE --&gt; T[execute @tool calls]
+  T --&gt; RE</pre>
+</section>
+
+<section id="concepts">
+  <h2 id="concepts-h">Key Concepts</h2>
+  <dl class="deflist">
+    <dt>Progressive disclosure</dt>
+    <dd>The core design. The router LLM sees only one-liner skill descriptions (a compact catalog), while the generation LLM receives the full <code>skill.md</code> and bound tools for <em>only the skills actually selected</em>. Context stays small no matter how many skills exist. <a href="#single-shot-router">Implementation &rarr;</a></dd>
+
+    <dt>Skill</dt>
+    <dd>A folder under <code>tools/</code> containing <code>skill.md</code> (YAML frontmatter: <code>name</code>, <code>description</code>, optional <code>triggers</code>) plus a Python package exporting <code>&lt;FOLDER&gt;_TOOLS</code> — a list of LangChain <code>@tool</code> callables. Drop-in: no central registry edit.</dd>
+
+    <dt><code>discover_skills()</code></dt>
+    <dd><code class="fileref">tools/__init__.py:35</code>. Scans <code>tools/</code> subdirectories (skipping names starting with <code>_</code>), parses <code>skill.md</code> frontmatter with a minimal regex parser, <code>importlib</code>-imports the package, and reads <code>getattr(module, '&lt;FOLDER&gt;_TOOLS')</code>. Returns <code>{name: {description, triggers, skill_md_path, tools}}</code>.</dd>
+
+    <dt><code>select_skills()</code></dt>
+    <dd><code class="fileref">tools/tool_manager.py:68</code>. Async single-shot multi-router. Builds a catalog of <code>"- name: description"</code> one-liners, asks <code>gpt-4o-mini</code> (temp 0) which skills the message needs, parses a comma-separated reply, and returns only names present in the registry (validated). Returns <code>[]</code> for chit-chat / conceptual asks.</dd>
+
+    <dt><code>load_skill()</code></dt>
+    <dd><code class="fileref">tools/tool_manager.py:116</code>. Returns <code>{'markdown': &lt;full skill.md text&gt;, 'tools': [&lt;tool_fn&gt;...]}</code> for a chosen skill. The graph injects the markdown into the system prompt and binds the tools via <code>llm.bind_tools()</code>.</dd>
+
+    <dt><code>route_tools_node</code></dt>
+    <dd><code class="fileref">agent.py:1902</code>. LangGraph node between <a href="retrieval-pipeline.html#overview">retrieve_memories</a> and <a href="generation.html#overview">generate_response</a>. Calls <code>select_skills</code> with the user prompt + last 4 history turns + compiled memory context, then concatenates each chosen skill's markdown into <code>skill_markdown</code>. Short-circuits for benchmark and memory-ingestion turns.</dd>
+
+    <dt>ReAct loop</dt>
+    <dd><code class="fileref">agent.py:2289</code>. Execution loop in <code>generate_response_node</code>. Up to <code>MAX_ITERATIONS = 5</code> passes: invoke <code>gen_llm.bind_tools(...)</code>, execute returned <code>tool_calls</code>, append <code>ToolMessage</code>s, repeat until there are no tool calls. On hitting the cap, a <code>SystemMessage</code> forces a final tool-free text response. Owned by <a href="generation.html#overview">Generation &amp; ReAct</a>.</dd>
+
+    <dt><code>&lt;FOLDER&gt;_TOOLS</code> convention</dt>
+    <dd>Each skill package's <code>__init__.py</code> must export a list named after the uppercased folder: <code>EMAIL_TOOLS</code>, <code>CALENDAR_TOOLS</code>, <code>PDF_GENERATOR_TOOLS</code>, <code>AGENT_IDENTITY_MANAGER_TOOLS</code>. <code>discover_skills</code> reads this attribute by name; missing it defaults to an empty tool list.</dd>
+
+    <dt>Secure context injection</dt>
+    <dd>Tools never see backend secrets via args. The loop passes a <code>RunnableConfig</code> <code>{'configurable': {'user_id', 'channel_type'}}</code> into <code>fn.invoke()</code>; each <code>@tool</code> reads <code>user_id</code> from config and returns an auth error if absent.</dd>
+  </dl>
+</section>
+
+<section id="implementation">
+  <h2 id="implementation-h">Implementation Highlights</h2>
+
+  <h3 id="discovery">Folder-convention skill discovery (zero central registry)</h3>
+  <p><code>discover_skills</code> iterates <code>tools/</code> subdirs, skips folders starting with <code>_</code>, requires a <code>skill.md</code> with a <code>name</code> frontmatter key, then imports the package and reads the tool list by deriving the attribute from the <em>folder</em> name (uppercased), defaulting to <code>[]</code> if absent. The registry is keyed by the frontmatter <code>name</code>. This is what makes adding a skill a pure drop-in.</p>
+  <pre><code class="language-python">module = importlib.import_module(f"tools.{entry.name}")
+tools_attr = f"{entry.name.upper()}_TOOLS"
+tools_list = getattr(module, tools_attr, [])
+
+skills[meta["name"]] = {
+    "description": meta.get("description", ""),
+    "triggers": meta.get("triggers", ""),
+    "skill_md_path": str(skill_file),
+    "tools": tools_list,
+}</code></pre>
+  <p class="caption">Attribute name derives from the FOLDER name; registry key is the frontmatter NAME. <code class="fileref">tools/__init__.py:52</code></p>
+
+  <h3 id="single-shot-router">Single-shot router on a deliberately cheap model</h3>
+  <p>The router is a dedicated <code>ChatOpenAI("gpt-4o-mini", temperature=0)</code> built once at import time, kept cheap and fast because it only ever emits a short comma-separated word list. <code>select_skills</code> builds the one-liner catalog from descriptions only — never the full docs — and post-filters the reply against the registry so hallucinated skill names are dropped. It returns <code>[]</code> (none) for conceptual questions, chit-chat, or ambiguity: <em>"when in doubt, return none."</em></p>
+  <pre><code class="language-python">catalog = "\n".join(
+    f"- {name}: {info['description']}" for name, info in _SKILLS.items()
+)
+...
+raw_choices = str(content_str).strip().lower().replace(".", "").split(",")
+choices = [c.strip() for c in raw_choices]
+
+valid_choices = [c for c in choices if c in _SKILLS]
+return valid_choices</code></pre>
+  <p class="caption">Catalog is one-liners only; output is validated against the registry. <code class="fileref">tools/tool_manager.py:78</code></p>
+
+  <h3 id="route-node">route_tools_node: context-aware routing with early exits</h3>
+  <p>The node feeds the router the last 4 chat-history turns and a compiled memory block (semantic / episodic / procedural) so implicit asks like "send it" can resolve to a skill. It hard-skips routing for benchmark channels and <a href="learning-pipeline.html#overview">memory-ingestion</a> prompts (returning empty skills). Chosen skills' markdown is concatenated under <code>### &lt;SKILL&gt; SKILL</code> headers into <code>skill_markdown</code> for the generation node.</p>
+  <pre><code class="language-python">combined_markdown = ""
+for skill in chosen_skills:
+    loaded = tool_manager.load_skill(skill)
+    combined_markdown += f"\n### {skill.upper()} SKILL\n{loaded['markdown']}\n"
+...
+return {"selected_skills": chosen_skills, "skill_markdown": combined_markdown}</code></pre>
+  <p class="caption">Each selected skill's full markdown is concatenated into the system prompt. <code class="fileref">agent.py:1939</code></p>
+  <p>The generation node then appends that markdown under an <code>[ACTIVE SKILL INSTRUCTIONS]</code> header (<code class="fileref">agent.py:2249</code>) before building the message list.</p>
+
+  <h3 id="react-cap">ReAct loop capped at 5 with a forced-completion escape hatch</h3>
+  <p><code>generate_response_node</code> binds the union of selected skills' tools to <code>gen_llm</code> (gpt-4.1) and loops up to <code>MAX_ITERATIONS = 5</code>. Each pass invokes the model, breaks if there are no <code>tool_calls</code>, otherwise executes each call and appends <code>ToolMessage</code>s. If the loop exhausts all 5 iterations, it appends a <code>SystemMessage</code> forbidding further tool calls and invokes the plain (unbound) <code>gen_llm</code> to force a final text answer — preventing infinite loops and dangling tool-call state.</p>
+  <pre><code class="language-python">if iteration == MAX_ITERATIONS:
+    messages.append(SystemMessage(content="SYSTEM INSTRUCTION: You have reached the maximum allowed tool execution limit. You must immediately provide a final text response..."))
+    final_response = await gen_llm.ainvoke(messages)</code></pre>
+  <p class="caption">On loop exhaustion, unbind tools and force a text response. <code class="fileref">agent.py:2350</code></p>
+
+  <h3 id="secure-config">Secure per-call config injection + cache-invalidation interceptor</h3>
+  <p>Tool args from the LLM never carry secrets; the loop passes a <code>RunnableConfig</code> with <code>user_id</code> and <code>channel_type</code> into <code>fn.invoke()</code>, and each <code>@tool</code> pulls <code>user_id</code> from config (returning an auth error if missing). A special interceptor watches for the <code>update_agent_identity</code> tool name and wipes the in-process <code>AGENT_CONFIG_CACHE</code> so the agent's new persona takes effect immediately on the next turn.</p>
+  <pre><code class="language-python">if call["name"] == "update_agent_identity":
+    AGENT_CONFIG_CACHE = None
+run_config = {"configurable": {"user_id": state.get("user_id"),
+                              "channel_type": state.get("channel_type")}}
+result = fn.invoke(call["args"], config=run_config)</code></pre>
+  <p class="caption">Backend identity injected out-of-band; identity-update invalidates the config cache. <code class="fileref">agent.py:2320</code></p>
+
+  <h3 id="models">Two models, one cost lever</h3>
+  <p>Routing and generation use different models on purpose. This split is what makes progressive disclosure pay off.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Stage</th><th>Model</th><th>Temp</th><th>Sees</th><th>Defined at</th></tr></thead>
+      <tbody>
+        <tr><td>Routing (<code>select_skills</code>)</td><td><span class="badge badge--model">gpt-4o-mini</span></td><td>0</td><td>Catalog one-liners + history + memory</td><td><code class="fileref">tools/tool_manager.py:36</code></td></tr>
+        <tr><td>Generation / ReAct</td><td><span class="badge badge--model">gpt-4.1</span></td><td>0</td><td>Full <code>skill.md</code> + bound tools</td><td><code class="fileref">agent.py:67</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 id="bundled-skills">The four bundled skills</h3>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Skill (folder)</th><th>Backend</th><th>Tools (<code>&lt;NAME&gt;_TOOLS</code>)</th><th>Notable behavior</th></tr></thead>
+      <tbody>
+        <tr><td><code>email</code></td><td>Gmail API</td><td><code>send_email</code>, <code>draft_email</code>, <code>search_inbox</code>, <code>read_email</code></td><td>Prefers reversible <code>draft_email</code>; <code>send_email</code> is marked IRREVERSIBLE</td></tr>
+        <tr><td><code>calendar</code></td><td>Google Calendar</td><td><code>check_availability</code>, <code>schedule_meeting</code>, <code>create_event</code>, <code>list_events</code></td><td><code>schedule_meeting</code> sends invites (<code>sendUpdates="all"</code>); <code>create_event</code> is solo</td></tr>
+        <tr><td><code>pdf_generator</code></td><td>fpdf2 + GCS</td><td><code>generate_pdf</code>, <code>generate_report_pdf</code>, <code>generate_table_pdf</code>, <code>list_generated_pdfs</code></td><td>Returns a 7-day signed URL; tables go landscape if &gt; 5 columns</td></tr>
+        <tr><td><code>agent_identity_manager</code></td><td>Supabase</td><td><code>update_agent_identity</code></td><td>Self-modifies persona; one-word personality enforced</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 id="thin-wrappers">Thin tool wrappers — docstrings are the tool spec</h3>
+  <p>Each skill's <code>tools.py</code> is a thin wrapper over an external API with no routing or retry logic — the LLM decides when to call, the code just executes and returns a stringified result. Docstrings are deliberately concise because LangChain feeds them to the LLM as the tool description.</p>
+  <pre><code class="language-python">@tool
+def draft_email(to: str, subject: str, body: str, config: RunnableConfig) -&gt; str:
+    """Create a Gmail draft WITHOUT sending. Use when the user wants to review before sending."""
+    user_id = config.get("configurable", {}).get("user_id")
+    if not user_id: return "Error: Could not authenticate user identity."</code></pre>
+  <p class="caption">The docstring IS the LLM-facing tool description. <code class="fileref">tools/email/tools.py:39</code></p>
+</section>
+
+<section id="deep">
+  <h2 id="deep-h">Deep Dive &amp; Edge Cases</h2>
+
+  <details>
+    <summary>How a single turn flows through routing and execution</summary>
+    <p>On the main StateGraph the edge order is <code>retrieve_memories &rarr; route_tools &rarr; generate_response</code> (<code class="fileref">agent.py:3516</code>). The router compiles the last 4 history turns and a memory block, calls <code>select_skills</code>, and writes <code>selected_skills</code> + <code>skill_markdown</code> back into state. The generation node reads <code>skill_markdown</code> into the system prompt and, if <code>selected_skills</code> is non-empty, re-loads each skill to collect its tools, binds them, and enters the ReAct loop. If no skills were selected it runs a plain <code>gen_llm.ainvoke</code> with no tools.</p>
+  </details>
+
+  <details>
+    <summary>PDF skill: GCS upload and signed URLs</summary>
+    <p>The <code>pdf_generator</code> tools build documents with fpdf2 in memory, upload the bytes to a Google Cloud Storage bucket (<code>GCS_BUCKET_NAME</code> / <code>GCS_PROJECT_ID</code> from env), and return a v4 signed URL valid for 7 days. The skill's manifest instructs the LLM to always tell the user the link expires in 7 days. <code>generate_table_pdf</code> switches the page to landscape (<code>"L"</code>) when there are more than 5 columns.</p>
+    <pre><code class="language-python">url = blob.generate_signed_url(
+    version="v4",
+    expiration=timedelta(days=7),
+    method="GET",
+)
+
+return url</code></pre>
+    <p class="caption">7-day signed download URL from GCS. <code class="fileref">tools/pdf_generator/tools.py:42</code></p>
+  </details>
+
+  <details>
+    <summary>Identity manager: self-persona writes to Supabase with field guards</summary>
+    <p><code>update_agent_identity</code> patches the <code>agent_containers</code> row (keyed by env <code>AGENT_ID</code>) in Supabase using the service-role key. It includes only truthy fields (ignoring <code>None</code> and <code>""</code>), enforces the "personality must be one word" rule by taking <code>words[0]</code>, and validates that <code>agent_use_cases_json</code> parses to a list. Combined with the loop's cache interceptor, an identity change is live on the very next turn.</p>
+    <pre><code class="language-python">if agent_personality and str(agent_personality).strip():
+    words = str(agent_personality).strip().split()
+    updates["agent_personality"] = words[0]  # Take only the first word
+...
+res = supabase.table("agent_containers").update(updates).eq("id", agent_id).execute()</code></pre>
+    <p class="caption">Self-modifying persona persisted to Supabase, one-word personality enforced. <code class="fileref">tools/agent_identity_manager/tools.py:47</code></p>
+  </details>
+
+  <details>
+    <summary>What happens to multiple / parallel tool calls in one pass</summary>
+    <p>Each loop iteration iterates over <code>response.tool_calls</code> and executes <em>every</em> one, matching by <code>t.name</code>, wrapping exceptions into <code>"Error: {e}"</code> strings, and yielding <code>"Tool not found."</code> for an unknown name. A single iteration can therefore run multiple tools; <code>MAX_ITERATIONS = 5</code> bounds the number of <em>rounds</em>, not the total tool-call count.</p>
+  </details>
+
+  <details>
+    <summary>Restart requirement and the import-time registry</summary>
+    <p><code>_SKILLS = discover_skills()</code> runs at module import in <code>tool_manager.py</code> (<code class="fileref">tools/tool_manager.py:33</code>). Adding or editing a skill requires a process restart — the module docstring and inline comment both call this out as acceptable for a prototype; hot-reload "can be bolted on later." <code>list_skills()</code> (<code class="fileref">tools/tool_manager.py:129</code>) exposes the live registry for debugging.</p>
+  </details>
+</section>
+
+<section id="gotchas">
+  <h2 id="gotchas-h">Insights &amp; Gotchas</h2>
+
+  <div class="callout callout--gotcha">
+    <p class="callout__title">Registry key is the frontmatter name, but the tool attr is the FOLDER name</p>
+    <p><code>discover_skills</code> keys <code>_SKILLS</code> by <code>meta["name"]</code> yet derives the tools attribute from <code>entry.name.upper()</code> (the folder). For all four bundled skills the folder and frontmatter name match, so it works. But a folder named <code>pdf</code> with frontmatter <code>name: pdf_generator</code> would register under <code>pdf_generator</code> while looking for <code>PDF_TOOLS</code> — silently yielding an empty tool list. Keep folder name == frontmatter name == <code>&lt;NAME&gt;_TOOLS</code> prefix. <code class="fileref">tools/__init__.py:52</code></p>
+  </div>
+
+  <div class="callout callout--warning">
+    <p class="callout__title">Per-user auth is stubbed out — all tools share one global token</p>
+    <p>Every tool reads <code>user_id</code> from config and errors if missing, but the actual <code>get_service(user_id)</code> calls are commented out; the live code calls <code>get_service()</code> with no arg, using a single shared <code>token.json</code> / <code>token_calendar.json</code> on disk. So the <code>user_id</code> gate is theater for now — there is exactly one Gmail/Calendar identity per process, and the OAuth flow opens a browser on first call. <code class="fileref">tools/email/tools.py:33</code></p>
+  </div>
+
+  <div class="callout callout--insight">
+    <p class="callout__title">Two different models for routing vs. generation is the cost lever</p>
+    <p>Routing uses <span class="badge badge--model">gpt-4o-mini</span> (cheap, single-word output) defined inside <code>tool_manager.py</code>; generation/ReAct uses <span class="badge badge--model">gpt-4.1</span> (<code>gen_llm</code> at <code class="fileref">agent.py:67</code>). The split is the cost lever behind progressive disclosure: the expensive model only ever sees the full docs of skills that survived the cheap router.</p>
+  </div>
+
+  <div class="callout callout--surprise">
+    <p class="callout__title"><code>select_skills</code> returns a list despite its docstring saying "or None"</p>
+    <p>The docstring says it returns "a list of chosen skill names or None," but it always returns a list (possibly empty). Callers check <code>if not chosen_skills</code> rather than <code>is None</code>, so behavior is correct — the doc is just stale. <code class="fileref">tools/tool_manager.py:68</code></p>
+  </div>
+
+  <div class="callout callout--note">
+    <p class="callout__title"><code>load_skill</code> is called twice per turn</p>
+    <p><code>route_tools_node</code> calls <code>load_skill</code> for each chosen skill to build <code>skill_markdown</code>, and <code>generate_response_node</code> calls <code>load_skill</code> again for each selected skill to collect the tool list. The markdown is read from disk twice. Cheap here (small files, local FS) but worth noting if skills grow large. <code class="fileref">agent.py:2280</code></p>
+  </div>
+
+  <div class="callout callout--design">
+    <p class="callout__title">Routing is skipped entirely for benchmark and ingestion turns</p>
+    <p>Benchmarks measure memory/reasoning, not tool side effects; ingestion turns are meant to learn silently, not act. <code>route_tools_node</code> short-circuits both (returning empty skills), avoiding spurious tool calls and wasted router cost. See <a href="benchmarks.html#overview">Benchmarks &amp; Eval</a> and the <a href="learning-pipeline.html#overview">Learning Pipeline</a>.</p>
+  </div>
+</section>
+
+<section id="related">
+  <h2 id="related-h">Related</h2>
+  <div class="relbox">
+    <div>
+      <h4>Uses</h4>
+      <ul>
+        <li><a href="generation.html#concepts">Generation &amp; ReAct</a> — owns the ReAct loop the tools run in</li>
+        <li><a href="memory-system.html#overview">Memory System</a> — supplies the memory context fed to the router</li>
+        <li><a href="prompts.html#overview">Prompt Catalog</a> — the router prompt and skill-markdown injection</li>
+      </ul>
+    </div>
+    <div>
+      <h4>Used by</h4>
+      <ul>
+        <li><a href="architecture.html#overview">Architecture</a> — wires <code>route_tools</code> into the StateGraph</li>
+        <li><a href="data-flow.html#overview">Request Lifecycle</a> — routing is one step in the turn trace</li>
+        <li><a href="api-deployment.html#overview">API &amp; Deployment</a> — runs the process the registry imports into</li>
+      </ul>
+    </div>
+    <div>
+      <h4>See also</h4>
+      <ul>
+        <li><a href="benchmarks.html#overview">Benchmarks &amp; Eval</a> — why routing is disabled in benchmark mode</li>
+        <li><a href="learning-pipeline.html#overview">Learning Pipeline</a> — ingestion turns skip routing</li>
+        <li><a href="surprises.html#overview">Surprises &amp; Gotchas</a> — the stubbed-auth and stale-docstring quirks</li>
+        <li><a href="glossary.html#concepts">Glossary</a> — progressive disclosure, ReAct, skill</li>
+      </ul>
+    </div>
+  </div>
+  <div class="pill-links">
+    <a href="generation.html#deep">ReAct internals</a>
+    <a href="architecture.html#implementation">Graph wiring</a>
+    <a href="prompts.html#implementation">Router prompt</a>
+    <a href="data-flow.html#overview">Turn trace</a>
+  </div>
+</section>
+    </main>
+    <nav id="toc"></nav>
+  </div></div>
+  <footer class="page-footer"></footer>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

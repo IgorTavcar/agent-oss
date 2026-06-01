@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Retrieval Pipeline · Quarq Agent Wiki</title>
+<meta name="description" content="`retrieve_memories_node` (agent.py:1517) embodies 'retrieve broadly, reason narrowly': a cheap `gpt-4o-mini` call turns the user prompt into a structu">
+<meta name="generator" content="quarq-wiki">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"TechArticle","headline":"Retrieval Pipeline - Quarq Agent","description":"`retrieve_memories_node` (agent.py:1517) embodies \"retrieve broadly, reason narrowly\": a cheap `gpt-4o-mini` call turns the user prompt into a structu","about":"Quarq Agent codebase","isPartOf":{"@type":"WebSite","name":"Quarq Agent Wiki"},"keywords":"HyDE search plan, vector_queries (1-4), keywords element, search_mode, dynamic threshold, retrieve broadly, reason narrowly, ID dedup, procedural tag routing"}
+</script>
+</head>
+<body data-page="retrieval-pipeline">
+<div class="scrim"></div>
+<aside id="sidebar"></aside>
+<div class="page">
+  <header id="topbar">
+    <button id="menu-toggle" aria-label="Toggle navigation">&#9776;</button>
+    <nav id="breadcrumb"></nav>
+    <div id="search-box">
+      <input id="search-input" type="search" placeholder="Search the wiki...  (press /)" autocomplete="off" spellcheck="false">
+      <div id="search-results"></div>
+    </div>
+    <button id="theme-toggle" aria-label="Toggle theme">&#9728;&#65039;</button>
+  </header>
+  <div class="content"><div class="content-grid">
+    <main class="content-inner">
+
+      <div class="page-title-wrap">
+        <div class="eyebrow">Memory &amp; Retrieval</div>
+        <h1>Retrieval Pipeline</h1>
+        <p class="lead">A HyDE-style query optimizer fans one user prompt into four role-specialized vector queries plus exact keywords, then casts a wide parallel net across semantic, episodic, and procedural memory before dedup and recency-sorting the catch.</p>
+        <div class="tag-row">
+          <span class="badge badge--type"><code class="fileref">agent.py:1517</code></span>
+          <span class="badge badge--model">gpt-4o-mini</span>
+          <span class="badge badge--model">text-embedding-3-large</span>
+          <span class="badge badge--concept">HyDE structured search plan</span>
+          <span class="badge badge--concept">retrieve broadly, reason narrowly</span>
+          <span class="badge badge--type">thresholds 0.38 / 0.28</span>
+        </div>
+      </div>
+
+      <section id="overview">
+        <h2 id="overview-h">Overview</h2>
+        <div class="summary">
+          <p><code class="fileref">retrieve_memories_node</code> (agent.py:1517) embodies <strong>"retrieve broadly, reason narrowly"</strong> (a stated README design principle): a cheap <span class="badge badge--model">gpt-4o-mini</span> call turns the user prompt into a structured JSON plan with four distinct vector queries, an exact-keywords string, and a <code>search_mode</code>. Each query runs in parallel against the semantic and episodic <a href="vector-store.html#overview">FAISS stores</a> (<code>top_k=20</code>) at a mode-driven threshold (standard 0.38 / deep 0.28), plus a literal keyword scan; results are deduped by UUID, sorted newest-first, and capped. A second <code>gpt-4o-mini</code> routing call (the <code>tag_prompt</code>) selects which <a href="memory-system.html#concepts">procedural behavior rules</a> to inject by tag.</p>
+        </div>
+        <p>This is the first real node in the <a href="architecture.html#overview">LangGraph StateGraph</a> after input, and it is the gatekeeper of grounding: everything the <a href="generation.html#overview">generation node</a> reasons over is whatever this node returns in <code>semantic_context</code>, <code>episodic_context</code>, and <code>procedural_context</code>. The node never fails closed — every parse error degrades to a usable default. It also stashes its plan as <code>hyde_queries</code> in state so a later <a href="self-correcting-retrieval.html#overview">REQUIRED_DATA re-retrieval</a> can reuse and extend it.</p>
+        <pre class="mermaid">flowchart LR
+  P[User prompt] --&gt; H[HyDE LLM]
+  H --&gt; Q[4 vector queries]
+  H --&gt; K[keywords]
+  H --&gt; M[search_mode]
+  M --&gt; T[threshold 0.28/0.38]
+  Q --&gt; S[semantic_db]
+  Q --&gt; E[episodic_db]
+  K --&gt; S
+  K --&gt; E
+  S --&gt; D[dedup by UUID]
+  E --&gt; D
+  D --&gt; R[recency sort]
+  R --&gt; G[Tag LLM]
+  G --&gt; PR[procedural rules]
+  R --&gt; OUT[context out]
+  PR --&gt; OUT</pre>
+      </section>
+
+      <section id="concepts">
+        <h2 id="concepts-h">Key Concepts</h2>
+        <dl class="deflist">
+          <dt>HyDE search plan</dt>
+          <dd>Hypothetical Document Embeddings-style optimization: instead of embedding the raw prompt, <code>retrieval_llm</code> rewrites it into a JSON plan of search-optimized hypothetical statements and keywords that better match how memories are <em>stored</em> (1st vs 3rd person, absolute dates, broad categories). See the <a href="prompts.html#concepts">prompt catalog</a> for the full <code>hyde_prompt</code> (agent.py:1547-1666).</dd>
+          <dt>vector_queries (1-4)</dt>
+          <dd>Four role-specialized queries: <strong>Q1</strong> Comprehensive Baseline (3rd-person factual statement), <strong>Q2</strong> Entity Focus / Relational Anchor (objects/places, the "Y" of "X before Y"), <strong>Q3</strong> Action Focus / Relational Target (verbs/concepts, the "X"), <strong>Q4</strong> Literal Unit &amp; Noun Net (raw nouns/numbers/units, no verbs, under 6 words).</dd>
+          <dt>keywords element</dt>
+          <dd>A separate comma-separated string of 2-4 highly specific proper nouns / rare keywords (Element 5) parsed into a list, used for exact substring <code>keyword_search</code> rather than vector similarity (agent.py:1560, 1703-1706).</dd>
+          <dt>search_mode</dt>
+          <dd>LLM-classified retrieval depth: <code>deep</code> (wide net / high recall) for aggregations, timelines, broad categories, and advisory prompts; <code>standard</code> (strict net / high precision) only for single-point-fact lookups (agent.py:1604-1614).</dd>
+          <dt>dynamic threshold</dt>
+          <dd>Mode maps to a FAISS inner-product score floor: <code>deep=0.28</code>, <code>standard=0.38</code>. A lower floor admits weaker matches for recall (agent.py:1744).</dd>
+          <dt>retrieve broadly, reason narrowly</dt>
+          <dd>Design principle (README:664): cast a wide multi-query, multi-store net to gather candidate memories, then let the downstream <a href="generation.html#overview">generation/reasoning node</a> filter precisely — enabling answers that need many memories, not just a nearest neighbor.</dd>
+          <dt>ID dedup</dt>
+          <dd>Across all query result blocks, each line's 36-char UUID (regex <code>\[ID: ...\]</code>) keys a dict, so the same memory retrieved by multiple queries appears once (agent.py:1764-1775).</dd>
+          <dt>procedural tag routing</dt>
+          <dd>A second <code>gpt-4o-mini</code> call (<code>tag_prompt</code>) classifies prompt + retrieved context into rule tags, always including <code>global</code>; matching rules are formatted with IDs and capped at 8 (agent.py:1805-1864).</dd>
+          <dt>recency sort</dt>
+          <dd><code>sort_memories_by_recency</code> parses <code>[STORED_AT: ...]</code> / bracketed timestamps and sorts lines newest-to-oldest, capping at <code>max_lines=70</code> for memory blocks (agent.py:1401, 1781-1782).</dd>
+        </dl>
+      </section>
+
+      <section id="implementation">
+        <h2 id="implementation-h">Implementation Highlights</h2>
+
+        <h3 id="four-queries">Four role-specialized vector queries</h3>
+        <p>The <code>hyde_prompt</code> defines each query slot with a distinct job, so a single prompt is attacked from multiple angles. Q1 is a factual baseline, Q2/Q3 implement <strong>relational deconstruction</strong> (for "X before Y", Q2 hunts the anchor Y and Q3 the target X independently), and Q4 is a synonym-free literal noun/number net to catch exact stored vocabulary. This diversity is what makes the wide-net recall work.</p>
+        <pre><code class="language-text">- Query 1 (Comprehensive Baseline): A concise, 3rd-person factual statement capturing the core subject of the user's intent.
+- Query 2 (Entity Focus / Relational Anchor):  A keyword list of specific objects, tools, brands, or places. If the prompt is relational (e.g., 'X before Y'), focus this query strictly on the anchor (Y).
+- Query 3 (Action Focus / Relational Target):  A keyword list of verbs, milestones, or thematic concepts. If the prompt is relational (e.g., 'X before Y'), focus this query strictly on the target detail (X).
+- Query 4 (Literal Unit &amp; Noun Net): A raw, comma-separated list of ONLY the exact nouns, numbers, and quantitative units (e.g., hours, dollars, three) from the prompt.</code></pre>
+        <p class="caption">Query definitions in the <code>hyde_prompt</code> &mdash; <code class="fileref">agent.py:1556</code></p>
+
+        <h3 id="mode-threshold">Mode classification drives the threshold</h3>
+        <p>The LLM must classify the question's nature into <code>deep</code> or <code>standard</code> inside the same JSON it returns. Deep is mandated for aggregations/lists, temporal spans/histories, broad categories, and exploratory/advisory prompts; standard is reserved strictly for point-fact retrieval. After parsing, the code translates the mode into the FAISS score floor with a single ternary, so a deep question retrieves more (lower bar) candidate memories.</p>
+        <pre><code class="language-python"># 🛠️ DYNAMIC THRESHOLD APPLICATION
+    current_threshold = 0.28 if search_mode == "deep" else 0.38</code></pre>
+        <p class="caption">Mode-to-threshold mapping &mdash; <code class="fileref">agent.py:1743</code></p>
+
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>search_mode</th><th>Threshold (IP floor)</th><th>Trigger questions</th><th>Trade-off</th></tr></thead>
+            <tbody>
+              <tr><td><code>deep</code></td><td>0.28</td><td>aggregations, lists, totals, timelines, durations, broad categories, advice/recommendations</td><td>high recall, admits weaker matches</td></tr>
+              <tr><td><code>standard</code></td><td>0.38</td><td>single point-fact lookups (pet name, manager, location)</td><td>high precision, fewer candidates</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="parallel-search">Fully parallel multi-store, multi-query search</h3>
+        <p>For every HyDE query, a semantic and an episodic vector search task (<code>top_k=20</code>) is created at the dynamic threshold; if keywords exist, one <code>keyword_search</code> task (<code>top_k=15</code>) per store is appended to the same pool. All run concurrently via <code>asyncio.gather</code>, so latency is bounded by the slowest single embedding + search rather than their sum.</p>
+        <pre><code class="language-python">semantic_tasks = [semantic_db.search(sq, top_k=20, threshold=current_threshold) for sq in search_queries]
+    episodic_tasks = [episodic_db.search(sq, top_k=20, threshold=current_threshold) for sq in search_queries]
+
+    if keywords:
+        semantic_tasks.append(semantic_db.keyword_search(keywords, top_k=15))
+        episodic_tasks.append(episodic_db.keyword_search(keywords, top_k=15))
+
+    all_semantic_results = await asyncio.gather(*semantic_tasks)
+    all_episodic_results = await asyncio.gather(*episodic_tasks)</code></pre>
+        <p class="caption">Concurrent search task construction &mdash; <code class="fileref">agent.py:1753</code></p>
+
+        <h3 id="id-dedup">UUID-keyed deduplication</h3>
+        <p>Each store's many result blocks (one per query / keyword task) are flattened line-by-line; a regex pulls the 36-char UUID out of the <code>[ID: ...]</code> tag and uses it as a dict key. Because a memory found by multiple queries shares its ID, the dict naturally collapses duplicates while preserving one formatted line per unique memory.</p>
+        <pre><code class="language-python">def deduplicate_memories(results_list):
+        unique_memories = {}
+        for result_block in results_list:
+            if not result_block: continue
+            lines = result_block.split('\n')
+            for line in lines:
+                match = re.search(r"\[ID: ([0-9a-fA-F\-]{36})\]", line)
+                if match:
+                    unique_memories[match.group(1)] = line
+        return "\n".join(unique_memories.values())</code></pre>
+        <p class="caption">ID dedup over combined result blocks &mdash; <code class="fileref">agent.py:1764</code></p>
+
+        <h3 id="recency-cap">Recency sort + token-protection cap</h3>
+        <p>Both deduped blocks pass through <code>sort_memories_by_recency</code>, which parses a <code>[STORED_AT: YYYY-MM-DD HH:MM:SS]</code> timestamp per line, sorts descending (<code>datetime.min</code> for untimestamped lines), and caps at <code>max_lines=70</code> for semantic/episodic. Procedural results are sorted with the default cap. This guarantees the newest evidence survives the context budget.</p>
+        <pre><code class="language-python"># Apply Temporal Sorting
+    semantic_result = sort_memories_by_recency(combined_semantic,max_lines=70)
+    episodic_result = sort_memories_by_recency(combined_episodic,max_lines=70)</code></pre>
+        <p class="caption">Recency sort applied to deduped blocks &mdash; <code class="fileref">agent.py:1780</code></p>
+
+        <h3 id="tag-routing">Procedural rule routing via the tag_prompt</h3>
+        <p>After memory retrieval, a second <code>gpt-4o-mini</code> call receives the prompt plus the just-retrieved semantic/episodic context and the set of all known rule tags, and returns JSON <code>{reasoning, tags}</code>. Rules are matched if any requested tag (or <code>global</code>) is in their <code>tags</code>, then formatted with IDs and hard-capped at 8 via <code>get_formatted_rules_with_ids</code>. <code>global</code> is always force-included so universal personality rules never drop out; a parse failure falls back to the 8 most recent rules.</p>
+        <pre><code class="language-python">matched_rules = []
+            for rule in all_rules:
+                if not isinstance(rule, dict):
+                    continue
+                rule_tags = [t.lower() for t in rule.get("tags", [])]
+                if (
+                    any(tag in rule_tags for tag in requested_tags)
+                    or "global" in rule_tags
+                ):
+                    matched_rules.append(rule)
+            procedural_result = get_formatted_rules_with_ids(matched_rules, limit=8)</code></pre>
+        <p class="caption">Tag-based procedural rule selection &mdash; <code class="fileref">agent.py:1850</code></p>
+
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Parameter</th><th>Value</th><th>Where</th></tr></thead>
+            <tbody>
+              <tr><td>Retrieval model</td><td><code>gpt-4o-mini</code> (temp 0)</td><td>agent.py:58</td></tr>
+              <tr><td>Embedding model</td><td><code>text-embedding-3-large</code></td><td>agent.py:83</td></tr>
+              <tr><td>FAISS index</td><td><code>IndexFlatIP</code> (inner product)</td><td>agent.py:1005</td></tr>
+              <tr><td>Vector <code>top_k</code></td><td>20 (per query, per store)</td><td>agent.py:1753</td></tr>
+              <tr><td>Keyword <code>top_k</code></td><td>15</td><td>agent.py:1758</td></tr>
+              <tr><td>Memory block cap</td><td><code>max_lines=70</code></td><td>agent.py:1781</td></tr>
+              <tr><td>Procedural rule cap</td><td><code>limit=8</code></td><td>agent.py:1864</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="deep">
+        <h2 id="deep-h">Deep Dive &amp; Edge Cases</h2>
+
+        <details>
+          <summary>JSON-first parse with text fallback</summary>
+          <p>The HyDE response is stripped of markdown fences, then <code>extract_json_block</code> isolates the JSON object. A dict path reads <code>vector_queries</code> / <code>keywords</code> / <code>search_mode</code>; a list path tolerates the legacy 5-element array format (popping the last element as keywords). If <code>json.loads</code> throws, a text fallback strips list markers line-by-line and treats the first four lines as queries and the fifth as keywords; if even that yields nothing, it reverts to the raw <code>user_prompt</code> so retrieval never fails closed.</p>
+          <pre><code class="language-python">except Exception as e:
+        print(f"⚠️ [HyDE] JSON parse failed ({e}). Attempting text fallback.")
+        lines = content.split('\n')
+        cleaned_lines = []
+        for line in lines:
+            line = line.strip()
+            if line and not line.lower().startswith("here are") and not line.lower().startswith("output:"):
+                clean_line = re.sub(r"^[\d\.\-\*\s]+", "", line).strip().strip('"').strip("'")
+                if clean_line:
+                    cleaned_lines.append(clean_line)</code></pre>
+          <p class="caption">Resilient text fallback when JSON parsing fails &mdash; <code class="fileref">agent.py:1718</code></p>
+        </details>
+
+        <details>
+          <summary>Preference-aware HyDE hint</summary>
+          <p>A small prepended hint (<code>preference_hyde_hint</code>, agent.py:1543) instructs the optimizer that when the prompt asks for a preference / recommendation / advice, the queries and keywords must also retrieve the user's likes, dislikes, constraints, and avoidances. Combined with Rule 3, Query 3 is steered to search for past struggles, dislikes, and negative constraints so the agent knows what to <em>avoid</em> recommending.</p>
+          <pre><code class="language-python">preference_hyde_hint = """
+    If the user's prompt asks for a preference, recommendation, advice, suggestion, or choice, generate queries and keywords to retrieve the user's likes, dislikes, preferences, constraints, avoidances, and related preference signals.
+    """.rstrip()</code></pre>
+          <p class="caption">Preference signal hint injected into the HyDE prompt &mdash; <code class="fileref">agent.py:1543</code></p>
+        </details>
+
+        <details>
+          <summary>How relative dates are resolved (and the how-long-ago guard)</summary>
+          <p><code>current_time_str</code> (state <code>current_date</code> or the system clock) is interpolated into the prompt so relative phrases like "last weekend" are resolved to absolute dates <em>before</em> searching (agent.py:1591-1594). But a "how long ago" guard (agent.py:1595) explicitly overrides this: the model must search the named event itself, NOT a guessed event date, and use the current date only as a post-retrieval anchor. See <a href="temporal-reasoning.html#overview">Temporal Reasoning</a> for how event-time vs storage-time is reconciled downstream.</p>
+        </details>
+
+        <details>
+          <summary>Feeding the self-correcting re-retrieval loop</summary>
+          <p>The returned <code>hyde_queries</code> are reused later in the turn: if the generation step emits a <code>REQUIRED_DATA</code> flag, <code>extract_target_queries_from_thinking</code> (agent.py:265) pulls <code>target_nouns</code> from the model's <code>&lt;thinking&gt;</code>, merges them with <code>hyde_queries</code>, and runs a second targeted search at the deep <code>0.28</code> threshold (agent.py:2410-2444), folding new hits back through the same ID-dedup + recency pipeline. Full details on <a href="self-correcting-retrieval.html#implementation">Self-Correcting Retrieval</a>.</p>
+          <pre><code class="language-python">if "REQUIRED_DATA" in flags and dynamic_queries:
+        fb_sem_tasks = [semantic_db.search(sq, top_k=20, threshold=0.28) for sq in dynamic_queries]
+        fb_epi_tasks = [episodic_db.search(sq, top_k=20, threshold=0.28) for sq in dynamic_queries]</code></pre>
+          <p class="caption">Re-retrieval reuses the plan at the deep threshold &mdash; <code class="fileref">agent.py:2420</code></p>
+        </details>
+
+        <details>
+          <summary>Benchmark sync barrier before retrieval</summary>
+          <p>When <code>skip_learning</code> is set (the final benchmark question), the node first <code>await</code>s all <code>PENDING_LEARNING_TASKS</code> so background memory writes finish saving to the FAISS stores before retrieval reads them (agent.py:1520-1527). This prevents a race where a just-learned fact is missed by the very question that needs it. See <a href="benchmarks.html#overview">Benchmarks &amp; Eval</a>.</p>
+        </details>
+      </section>
+
+      <section id="gotchas">
+        <h2 id="gotchas-h">Insights &amp; Gotchas</h2>
+
+        <div class="callout callout--insight">
+          <p class="callout__title">Five elements, but only four are "vector_queries"</p>
+          <p>The prompt describes Element 5 (Exact Keywords) alongside Query 1-4, but in the JSON schema that fifth element is a separate top-level <code>keywords</code> field, not a fifth array entry (agent.py:1560, 1616-1620). The legacy-array fallback (agent.py:1711-1716) still handles a 5-element list by popping the last as keywords, so both shapes are accepted.</p>
+        </div>
+
+        <div class="callout callout--gotcha">
+          <p class="callout__title">Keyword search is naive case-insensitive substring matching</p>
+          <p><code>keyword_search</code> (agent.py:1251) does a plain <code>clean_kw in memory['content'].lower()</code> over every memory in Python — no inverted index, no stemming. Keywords shorter than 3 chars are dropped (both at parse time and in the search), and it stops at <code>top_k=15</code> hits, so it is a cheap exact-token complement to the vector net, not a real BM25-style search. See <a href="vector-store.html#implementation">Vector Store</a>.</p>
+        </div>
+
+        <div class="callout callout--surprise">
+          <p class="callout__title">The threshold is a FAISS inner-product score, not cosine distance</p>
+          <p>The index is <code>faiss.IndexFlatIP</code> (inner product) over <span class="badge badge--model">text-embedding-3-large</span> vectors normalized via <code>_vector_from_embedding</code> (agent.py:999-1005), so <code>0.38</code> / <code>0.28</code> are similarity <em>floors</em> where higher = closer. <code>search()</code> skips any hit with <code>score &lt; threshold</code> (agent.py:1243), meaning "deep" admits lower-similarity matches.</p>
+        </div>
+
+        <div class="callout callout--design">
+          <p class="callout__title">Two LLM calls per retrieval, both on the cheap model</p>
+          <p><code>retrieval_llm</code> is <span class="badge badge--model">gpt-4o-mini</span> (temperature 0, agent.py:58) and is called twice per turn: once for the HyDE plan and once for procedural tag routing. Keeping retrieval on the mini model preserves budget and latency, reserving <span class="badge badge--model">gpt-4.1</span> (<code>gen_llm</code> / <code>learn_llm</code>) for actual answering and <a href="learning-pipeline.html#overview">learning</a>.</p>
+        </div>
+
+        <div class="callout callout--note">
+          <p class="callout__title">Retrieval never fails closed</p>
+          <p>Every failure path degrades gracefully: bad HyDE JSON &rarr; text fallback &rarr; raw <code>user_prompt</code> (agent.py:1735-1741); empty queries are filtered then defaulted to the prompt; procedural rules failing to load after 4 retries just yield <code>[]</code> (agent.py:1788-1790); tag-routing parse failure falls back to the 8 most recent rules (agent.py:1866-1869). The node always returns usable context.</p>
+        </div>
+
+        <div class="callout callout--tip">
+          <p class="callout__title">Global rules are always present</p>
+          <p>Even if the tag-routing LLM mis-classifies intent, the matching loop force-includes any rule tagged <code>global</code> (agent.py:1857-1860), and the routing prompt itself mandates emitting <code>global</code> (agent.py:1817). Core personality and safety rules therefore can never be routed away.</p>
+        </div>
+      </section>
+
+      <section id="related">
+        <h2 id="related-h">Related</h2>
+        <div class="relbox">
+          <div>
+            <h4>Uses</h4>
+            <ul>
+              <li><a href="vector-store.html#implementation">Vector Store (FAISS)</a> — <code>search</code> / <code>keyword_search</code> over <code>IndexFlatIP</code></li>
+              <li><a href="prompts.html#concepts">Prompt Catalog</a> — the <code>hyde_prompt</code> and <code>tag_prompt</code></li>
+              <li><a href="memory-system.html#concepts">Memory System</a> — semantic, episodic, and procedural layers</li>
+            </ul>
+          </div>
+          <div>
+            <h4>Used by</h4>
+            <ul>
+              <li><a href="generation.html#overview">Generation &amp; ReAct</a> — consumes the retrieved context</li>
+              <li><a href="self-correcting-retrieval.html#overview">Self-Correcting Retrieval</a> — reuses <code>hyde_queries</code></li>
+              <li><a href="data-flow.html#overview">Request Lifecycle</a> — first node after input</li>
+            </ul>
+          </div>
+          <div>
+            <h4>See also</h4>
+            <ul>
+              <li><a href="temporal-reasoning.html#overview">Temporal Reasoning</a> — relative-date resolution</li>
+              <li><a href="architecture.html#overview">Architecture</a> — the StateGraph node graph</li>
+              <li><a href="surprises.html#overview">Surprises &amp; Gotchas</a> — non-obvious design notes</li>
+            </ul>
+          </div>
+        </div>
+        <div class="pill-links">
+          <a href="vector-store.html#concepts">FAISS internals</a>
+          <a href="memory-system.html#concepts">Memory layers</a>
+          <a href="self-correcting-retrieval.html#implementation">REQUIRED_DATA loop</a>
+          <a href="prompts.html#implementation">HyDE prompt text</a>
+          <a href="generation.html#concepts">Grounded synthesis</a>
+          <a href="glossary.html#overview">Glossary</a>
+        </div>
+      </section>
+
+    </main>
+    <nav id="toc"></nav>
+  </div></div>
+  <footer class="page-footer"></footer>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

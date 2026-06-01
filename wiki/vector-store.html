@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vector Store (FAISS) · Quarq Agent Wiki</title>
+<meta name="description" content="VectorMemoryManager is the local, per-agent vector store that powers semantic and episodic recall. It keeps memories as JSON plus a FAISS IndexFlatIP ">
+<meta name="generator" content="quarq-wiki">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"TechArticle","headline":"Vector Store (FAISS) - Quarq Agent","description":"VectorMemoryManager is the local, per-agent vector store that powers semantic and episodic recall. It keeps memories as JSON plus a FAISS IndexFlatIP ","about":"Quarq Agent codebase","isPartOf":{"@type":"WebSite","name":"Quarq Agent Wiki"},"keywords":"IndexFlatIP, Cosine-via-normalization, text-embedding-3-large @ 1536, Dual-store persistence, Locked mutation path, Exact-duplicate blocking, Vector near-duplicate check, Rebuild vs load"}
+</script>
+</head>
+<body data-page="vector-store">
+<div class="scrim"></div>
+<aside id="sidebar"></aside>
+<div class="page">
+  <header id="topbar">
+    <button id="menu-toggle" aria-label="Toggle navigation">&#9776;</button>
+    <nav id="breadcrumb"></nav>
+    <div id="search-box">
+      <input id="search-input" type="search" placeholder="Search the wiki...  (press /)" autocomplete="off" spellcheck="false">
+      <div id="search-results"></div>
+    </div>
+    <button id="theme-toggle" aria-label="Toggle theme">&#9728;&#65039;</button>
+  </header>
+  <div class="content"><div class="content-grid">
+    <main class="content-inner">
+<div class="page-title-wrap">
+  <div class="eyebrow">Memory &amp; Retrieval</div>
+  <h1>Vector Store (FAISS)</h1>
+  <p class="lead">A lock-guarded FAISS <code>IndexFlatIP</code> store turning normalized 1536-dim embeddings into cosine-style semantic recall, mirrored to JSON on every write.</p>
+  <div class="tag-row">
+    <span class="badge"><code class="fileref">agent.py:961</code></span>
+    <span class="badge badge--model">text-embedding-3-large</span>
+    <span class="badge badge--concept">FAISS IndexFlatIP cosine</span>
+    <span class="badge badge--type">threshold 0.38</span>
+    <span class="badge badge--warn">dim=1536 (truncated)</span>
+    <span class="badge badge--type">VectorMemoryManager</span>
+  </div>
+</div>
+
+<section id="overview">
+  <h2 id="overview-h">Overview</h2>
+  <div class="summary">
+    <p><code>VectorMemoryManager</code> (<code class="fileref">agent.py:961</code>) is the local, per-agent vector store behind semantic and episodic recall. Each instance keeps its memories as a JSON file plus a FAISS <code>IndexFlatIP</code> index over L2-normalized 1536-dim <span class="badge badge--model">text-embedding-3-large</span> vectors. Because the vectors are normalized, the inner-product metric equals cosine similarity, so thresholds live in the <code>[-1, 1]</code> range. Two module-level singletons, <code>semantic_db</code> and <code>episodic_db</code> (<code class="fileref">agent.py:1281</code>), wrap it.</p>
+  </div>
+  <p>JSON is the durable source of truth; the <code>.faiss</code> file is a rebuildable cache. All mutations (ADD / UPDATE / DELETE) run under a single <code>asyncio.Lock</code> with two-tier duplicate blocking, while reads use <code>search(top_k, threshold)</code> and the lexical <code>keyword_search</code> fallback. The store is consumed by the <a href="retrieval-pipeline.html#overview">HyDE retrieval pipeline</a> and fed by the <a href="learning-pipeline.html#overview">learning pipeline</a>; it is one layer of the broader <a href="memory-system.html#overview">memory system</a>.</p>
+
+  <pre class="mermaid">flowchart LR
+  EA[execute_actions] --&gt; ADD[_execute_add_batch_locked]
+  EA --&gt; MUT[_execute_mutation_action_locked]
+  ADD --&gt; EMB[embed_client 1536]
+  ADD --&gt; IDX[FAISS IndexFlatIP]
+  MUT --&gt; RB[_rebuild_index]
+  RB --&gt; IDX
+  IDX --&gt; JSON[memories.json + index.faiss]
+  SRCH[search / keyword_search] --&gt; IDX
+  RET[HyDE pipeline] --&gt; SRCH</pre>
+</section>
+
+<section id="concepts">
+  <h2 id="concepts-h">Key Concepts</h2>
+  <dl class="deflist">
+    <dt>IndexFlatIP</dt>
+    <dd>FAISS flat (brute-force) index using inner product as the metric (<code class="fileref">agent.py:1004</code>, <code>_new_index</code>). Combined with L2-normalized vectors it yields cosine similarity. "Flat" means exact, exhaustive search with no approximation, which is fine for small per-agent stores.</dd>
+
+    <dt>Cosine-via-normalization</dt>
+    <dd>Vectors are L2-normalized with <code>faiss.normalize_L2</code> before add and before query (<code class="fileref">agent.py:999</code>, <code class="fileref">agent.py:1018</code>), so the inner product an <code>IndexFlatIP</code> returns equals cosine similarity in <code>[-1, 1]</code>.</dd>
+
+    <dt>text-embedding-3-large @ 1536</dt>
+    <dd>OpenAI embedding model <code>EMBED_MODEL</code> (<code class="fileref">agent.py:83</code>) requested with an explicit <code>dimensions=1536</code> (<code class="fileref">agent.py:89</code>), truncating the model's native 3072-dim output to match <code>self.dim = 1536</code> (<code class="fileref">agent.py:966</code>).</dd>
+
+    <dt>Dual-store persistence</dt>
+    <dd>State lives in two files per memory type: <code>memories.json</code> (full records incl. raw embedding) and <code>index.faiss</code> (<code class="fileref">agent.py:970</code>). <code>_save_memories</code> writes both together (<code class="fileref">agent.py:992</code>).</dd>
+
+    <dt>Locked mutation path</dt>
+    <dd>All writes acquire <code>self.lock</code> (an <code>asyncio.Lock</code>) before touching <code>self.memories</code> or <code>self.index</code>, via <code>_execute_mutation_action_locked</code> / <code>_execute_add_batch_locked</code> invoked inside <code>execute_actions</code>' lock blocks (<code class="fileref">agent.py:1194</code>, <code class="fileref">agent.py:1219</code>).</dd>
+
+    <dt>Exact-duplicate blocking</dt>
+    <dd>In batch ADD, content is stripped, whitespace-collapsed, and lowercased (<code>re.sub(r"\s+", " ", content.strip()).lower()</code>) and checked against a set of existing + in-batch contents <em>before</em> any embedding API call (<code class="fileref">agent.py:1117</code>).</dd>
+
+    <dt>Vector near-duplicate check</dt>
+    <dd>Before appending a new vector, the index is searched for its top-1 neighbor; if the cosine score is <code>&gt;= 0.95</code> the ADD is skipped (<code class="fileref">agent.py:1079</code>, <code class="fileref">agent.py:1152</code>).</dd>
+
+    <dt>Rebuild vs load</dt>
+    <dd><code>_load_or_rebuild_index</code> reads <code>index.faiss</code> only if it exists <em>and</em> its <code>ntotal</code> matches <code>len(memories)</code>; otherwise it rebuilds from the embeddings stored in JSON (<code class="fileref">agent.py:1021</code>, <code>_rebuild_index</code> at <code class="fileref">agent.py:1007</code>).</dd>
+
+    <dt>ADD batching by entry_time</dt>
+    <dd><code>execute_actions</code> buffers consecutive ADD actions and flushes them as one batch when the <code>entry_time</code> changes, <code>batch_size</code> (default 32) is hit, or a non-ADD action arrives (<code class="fileref">agent.py:1200</code>).</dd>
+  </dl>
+</section>
+
+<section id="implementation">
+  <h2 id="implementation-h">Implementation Highlights</h2>
+
+  <h3 id="cosine-via-flatip">Normalize-then-IndexFlatIP = cosine similarity</h3>
+  <p><code>_new_index</code> builds a plain FAISS <code>IndexFlatIP</code> over <code>self.dim</code> (1536). Because every vector is L2-normalized before insertion and every query is normalized before search, the inner-product metric is mathematically equal to cosine similarity. This is why thresholds like 0.38 / 0.28 / 0.95 live in the cosine <code>[-1, 1]</code> range.</p>
+  <pre><code class="language-python">def _vector_from_embedding(self, embedding: list[float]) -&gt; np.ndarray:
+    vector = np.array([embedding], dtype="float32")
+    faiss.normalize_L2(vector)
+    return vector
+
+def _new_index(self):
+    return faiss.IndexFlatIP(self.dim)</code></pre>
+  <p class="caption">Normalization + IndexFlatIP yields cosine scores &mdash; <code class="fileref">agent.py:999</code></p>
+
+  <h3 id="self-healing-load">Self-healing index load</h3>
+  <p>On construction the manager tries to read <code>index.faiss</code>, but only trusts it if <code>index.ntotal</code> equals <code>len(self.memories)</code>. Any mismatch (corruption, partial write, hand-edited JSON) or read exception silently falls through to rebuilding the index from the embeddings persisted in the JSON records, then re-saves. This keeps JSON as the source of truth and the <code>.faiss</code> file as a cache.</p>
+  <pre><code class="language-python">def _load_or_rebuild_index(self):
+    if os.path.exists(self.index_file):
+        try:
+            index = faiss.read_index(self.index_file)
+            if index.ntotal == len(self.memories):
+                return index
+        except Exception as e:
+            print(f"⚠️ [Memory] Failed to load FAISS index: {e}")
+
+    self.index = self._new_index()
+    self._rebuild_index()
+    self._save_memories()
+    return self.index</code></pre>
+  <p class="caption">JSON is source of truth; .faiss is a rebuildable cache &mdash; <code class="fileref">agent.py:1021</code></p>
+
+  <h3 id="two-tier-dedup">Two-tier duplicate defense in batch ADD</h3>
+  <p><code>_execute_add_batch_locked</code> first dedupes by normalized text against existing memories <em>and</em> within the batch (cheap, no API cost), collecting only <code>unique_actions</code>. It then embeds all survivors in one <code>aembed_documents</code> call, and for each runs a top-1 FAISS search rejecting anything with cosine <code>&gt;= 0.95</code>. This blocks both literal repeats and semantic near-clones while minimizing embedding API calls.</p>
+  <pre><code class="language-python">normalized_content = re.sub(r"\s+", " ", content).lower()
+if normalized_content in seen_contents:
+    print(f"🔄 [Memory] Skipped exact duplicate {self.memory_type} ADD.")
+    continue
+
+seen_contents.add(normalized_content)
+unique_actions.append((action, content))</code></pre>
+  <p class="caption">Exact-text dedup before any embedding call &mdash; <code class="fileref">agent.py:1127</code></p>
+
+  <h3 id="ordered-batching">execute_actions: ordered batching with flush triggers</h3>
+  <p>The dispatcher walks actions in order, buffering ADDs and flushing the buffer when the <code>entry_time</code> changes, the buffer reaches <code>batch_size</code> (default 32), or a non-ADD (UPDATE / DELETE) action appears. Non-ADD mutations are applied individually under the lock. This preserves per-action ordering semantics while still amortizing embedding calls for runs of ADDs sharing a timestamp &mdash; preserving entry-time provenance that <a href="temporal-reasoning.html#overview">temporal reasoning</a> depends on.</p>
+  <pre><code class="language-python">act_type = action.get("action", "").upper()
+if act_type == "ADD":
+    entry_time = self._action_entry_time(action, default_entry_time)
+    if (
+        add_buffer
+        and (entry_time != add_buffer_time or len(add_buffer) &gt;= batch_size)
+    ):
+        await flush_adds()
+
+    add_buffer.append(action)
+    add_buffer_time = entry_time
+    continue
+
+await flush_adds()
+
+async with self.lock:
+    executed += await self._execute_mutation_action_locked(action)</code></pre>
+  <p class="caption">ADD buffering vs per-action mutation &mdash; <code class="fileref">agent.py:1204</code></p>
+
+  <h3 id="search-method">search(): top_k clamp, threshold filter, formatted output</h3>
+  <p><code>search</code> embeds and normalizes the query, clamps <code>k</code> to <code>index.ntotal</code>, and runs <code>index.search</code>. It drops results where <code>idx == -1</code> (FAISS padding when <code>k</code> &gt; available) or <code>score &lt; threshold</code>, then renders each hit via <code>_format_memory</code>, which embeds the <code>STORED_AT</code> timestamp and <code>ID</code> into the text. The default threshold is 0.38; an empty-index / empty-query guard returns <code>""</code> early.</p>
+  <pre><code class="language-python">async def search(self, query: str, top_k: int = 10, threshold: float = 0.38) -&gt; str:
+    if not query.strip() or self.index.ntotal == 0:
+        return ""
+
+    embedding = await embed_client.aembed_query(text=query)
+    if not embedding:
+        return ""
+
+    vector = self._vector_from_embedding(embedding)
+    k = min(top_k, self.index.ntotal)
+    scores, indices = self.index.search(vector, k)
+
+    results = []
+    for score, idx in zip(scores[0], indices[0]):
+        if idx == -1 or score &lt; threshold:
+            continue
+        if idx &lt; len(self.memories):
+            results.append(self._format_memory(self.memories[idx]))
+
+    return "\n".join(results)</code></pre>
+  <p class="caption">Cosine threshold filter; default 0.38 &mdash; <code class="fileref">agent.py:1229</code></p>
+
+  <h3 id="mutation-rebuild">UPDATE / DELETE force a full index rebuild</h3>
+  <p>FAISS <code>IndexFlatIP</code> has no in-place delete or replace, so DELETE filters <code>self.memories</code> and calls <code>_rebuild_index</code> (re-adding every surviving vector), and UPDATE rewrites a record's content / embedding then also rebuilds. ADD is the only mutation that incrementally <code>index.add()</code>s a single vector, keeping JSON-position alignment with index ordinals.</p>
+  <pre><code class="language-python">if act_type == "DELETE" and record_id:
+    before = len(self.memories)
+    self.memories = [m for m in self.memories if m.get("id") != record_id]
+    if len(self.memories) != before:
+        self._rebuild_index()
+        self._save_memories()
+        print(f"🗑️ [Memory] DELETED {self.memory_type} memory: {record_id}")
+        return 1
+    return 0</code></pre>
+  <p class="caption">Delete = filter + full rebuild (no incremental delete) &mdash; <code class="fileref">agent.py:1059</code></p>
+
+  <h3 id="keyword-search">keyword_search: substring fallback retrieval</h3>
+  <p>A non-vector path that lowercases each keyword (skipping any under 3 chars), substring-matches against memory content, and dedupes hits by memory <code>id</code> in a dict. It short-circuits once <code>top_k</code> unique hits accumulate, and is appended to the concurrent search pool alongside vector search in the <a href="retrieval-pipeline.html#overview">retrieval pipeline</a> (<code class="fileref">agent.py:1758</code>), catching exact tokens (names, codes) that embeddings may miss.</p>
+  <pre><code class="language-python">for kw in keywords:
+    clean_kw = kw.strip().lower()
+    if len(clean_kw) &lt; 3:
+        continue
+
+    for memory in self.memories:
+        if clean_kw in memory.get("content", "").lower():
+            results[memory["id"]] = self._format_memory(memory)
+            if len(results) &gt;= top_k:
+                break</code></pre>
+  <p class="caption">Lexical substring search complementing vectors &mdash; <code class="fileref">agent.py:1256</code></p>
+
+  <h3 id="method-map">Method &amp; file map</h3>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Method</th><th>Role</th><th>Index op</th><th>Fileref</th></tr></thead>
+      <tbody>
+        <tr><td><code>__init__</code></td><td>dim, folder, files, lock; load memories + index</td><td>read / rebuild</td><td><code class="fileref">agent.py:964</code></td></tr>
+        <tr><td><code>_save_memories</code></td><td>Write JSON + <code>faiss.write_index</code></td><td>persist</td><td><code class="fileref">agent.py:992</code></td></tr>
+        <tr><td><code>_new_index</code></td><td>Construct <code>IndexFlatIP(self.dim)</code></td><td>create</td><td><code class="fileref">agent.py:1004</code></td></tr>
+        <tr><td><code>_rebuild_index</code></td><td>Re-add all stored embeddings (normalized)</td><td>full rebuild</td><td><code class="fileref">agent.py:1007</code></td></tr>
+        <tr><td><code>_load_or_rebuild_index</code></td><td>Self-heal: trust <code>.faiss</code> only if <code>ntotal</code> matches</td><td>read / rebuild</td><td><code class="fileref">agent.py:1021</code></td></tr>
+        <tr><td><code>_execute_mutation_action_locked</code></td><td>ADD / UPDATE / DELETE, 0.95 dup guard</td><td>add / rebuild</td><td><code class="fileref">agent.py:1048</code></td></tr>
+        <tr><td><code>_execute_add_batch_locked</code></td><td>Two-tier dedup + batch embed</td><td>incremental add</td><td><code class="fileref">agent.py:1115</code></td></tr>
+        <tr><td><code>execute_actions</code></td><td>Lock, ADD buffering, flush triggers</td><td>dispatch</td><td><code class="fileref">agent.py:1179</code></td></tr>
+        <tr><td><code>search</code></td><td>top_k clamp, threshold filter</td><td>query</td><td><code class="fileref">agent.py:1229</code></td></tr>
+        <tr><td><code>keyword_search</code></td><td>Substring fallback</td><td>list scan</td><td><code class="fileref">agent.py:1250</code></td></tr>
+        <tr><td><code>clear</code></td><td>Wipe folder via <code>rmtree</code></td><td>reset</td><td><code class="fileref">agent.py:1269</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="deep">
+  <h2 id="deep-h">Deep Dive &amp; Edge Cases</h2>
+
+  <details>
+    <summary>Threshold matrix: where each cosine cutoff is set and used</summary>
+    <p>The numbers all live in cosine space because of normalization. Critically, <code>search()</code>'s default of 0.38 is mostly bypassed: live callers pass an explicit threshold per request.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Threshold</th><th>Meaning</th><th>Where set</th></tr></thead>
+        <tbody>
+          <tr><td><code>0.95</code></td><td>Near-duplicate ADD reject (top-1 neighbor)</td><td><code class="fileref">agent.py:1081</code>, <code class="fileref">agent.py:1154</code></td></tr>
+          <tr><td><code>0.38</code></td><td><code>search</code> default; standard recall</td><td><code class="fileref">agent.py:1229</code></td></tr>
+          <tr><td><code>0.38 / 0.28</code></td><td>Dynamic: 0.28 if <code>search_mode == "deep"</code> else 0.38</td><td><code class="fileref">agent.py:1744</code></td></tr>
+          <tr><td><code>0.28</code></td><td>Self-correction fallback (REQUIRED_DATA)</td><td><code class="fileref">agent.py:2420</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </details>
+
+  <details>
+    <summary>Record shape persisted in memories.json</summary>
+    <p>Each ADD appends a record carrying its raw embedding, agent id, type, content, and timestamps. Storing the embedding inline is what makes index rebuilds possible without re-calling the embedding API.</p>
+    <pre><code class="language-python">self.memories.append(
+    {
+        "id": str(uuid.uuid4()),
+        "agent_id": AGENT_ID,
+        "memory_type": self.memory_type,
+        "content": content,
+        "embedding": embedding,
+        "created_at": now,
+        "updated_at": now,
+    }
+)</code></pre>
+    <p class="caption">ADD record &mdash; <code class="fileref">agent.py:1086</code></p>
+  </details>
+
+  <details>
+    <summary>_format_memory: how STORED_AT and ID reach the model</summary>
+    <p>Search results are not raw content; each hit is wrapped with its storage timestamp and id so downstream reasoning can attribute and cite memories. The <code>STORED_AT</code> stamp is the basis for the <a href="temporal-reasoning.html#overview">Temporal Truth Protocol</a>'s storage-vs-event distinction.</p>
+    <pre><code class="language-python">def _format_memory(self, memory: dict) -&gt; str:
+    return (
+        f"[STORED_AT: {memory.get('created_at', self._now())}] "
+        f"[ID: {memory['id']}] {memory['content']}"
+    )</code></pre>
+    <p class="caption">Formatted hit string &mdash; <code class="fileref">agent.py:1035</code></p>
+  </details>
+
+  <details>
+    <summary>clear(): destructive single-store reset</summary>
+    <p><code>clear</code> empties <code>self.memories</code>, makes a fresh empty index, deletes the entire memory folder with <code>shutil.rmtree</code>, recreates it, and re-saves (an empty JSON list and an empty <code>.faiss</code>). It runs under the lock. The global <code>wipe_all_memories</code> path calls it on both <code>semantic_db</code> and <code>episodic_db</code> (<code class="fileref">agent.py:1390</code>).</p>
+    <pre><code class="language-python">async def clear(self):
+    async with self.lock:
+        self.memories = []
+        self.index = self._new_index()
+        if os.path.exists(self.folder):
+            shutil.rmtree(self.folder)
+        os.makedirs(self.folder, exist_ok=True)
+        self._save_memories()</code></pre>
+    <p class="caption">Destructive reset of one memory store &mdash; <code class="fileref">agent.py:1270</code></p>
+  </details>
+
+  <details>
+    <summary>Retry semantics differ between writes and reads</summary>
+    <p><code>execute_actions</code> is wrapped in <code>@persistent_network_retry(... timeout=30.0)</code> &mdash; an infinite loop that never drops the task (<code class="fileref">agent.py:133</code>, applied at <code class="fileref">agent.py:1179</code>). By contrast <code>search</code> uses <code>@network_retry(max_retries=4)</code> and <code>keyword_search</code> / <code>clear</code> use bounded retries. A hung embedding call during a write retries forever; a failing search gives up after its bounded attempts.</p>
+  </details>
+</section>
+
+<section id="gotchas">
+  <h2 id="gotchas-h">Insights &amp; Gotchas</h2>
+
+  <div class="callout callout--warning">
+    <p class="callout__title">Default threshold 0.38 is rarely the one used</p>
+    <p><code>search()</code> defaults to <code>threshold=0.38</code> (<code class="fileref">agent.py:1229</code>), but the live <a href="retrieval-pipeline.html#overview">retrieval pipeline</a> overrides it per request: <code>current_threshold = 0.28 if search_mode == "deep" else 0.38</code> (<code class="fileref">agent.py:1744</code>), and the <a href="self-correcting-retrieval.html#overview">self-correction</a> fallback hardcodes <code>0.28</code> (<code class="fileref">agent.py:2420</code>). The "dynamic thresholds" are enforced by callers, not by the method default.</p>
+  </div>
+
+  <div class="callout callout--surprise">
+    <p class="callout__title">text-embedding-3-large is truncated to 1536 dims</p>
+    <p>The model natively emits 3072-dim vectors, but <code>embed_client</code> is configured with <code>dimensions=1536</code> (<code class="fileref">agent.py:89</code>) to match <code>self.dim = 1536</code> (<code class="fileref">agent.py:966</code>). This is OpenAI's Matryoshka dimension reduction &mdash; fewer dims, smaller index, slightly lower fidelity. If <code>dimensions=</code> were ever removed, <code>index.add</code> would raise a dim-mismatch.</p>
+  </div>
+
+  <div class="callout callout--gotcha">
+    <p class="callout__title">JSON ordinal == FAISS ordinal is an invariant, not enforced</p>
+    <p><code>search</code> maps a FAISS result <code>idx</code> directly into <code>self.memories[idx]</code> (<code class="fileref">agent.py:1245</code>). This is only correct because ADD appends to both the list and index in lockstep, and UPDATE / DELETE rebuild the whole index from the (reordered) list. Any code path that mutates <code>self.memories</code> without rebuilding would silently return wrong memories. The <code>idx &lt; len(self.memories)</code> guard is a thin safety net, not a fix.</p>
+  </div>
+
+  <div class="callout callout--insight">
+    <p class="callout__title">Exact-dup check happens before embedding to save API cost</p>
+    <p>Batch ADD filters normalized-text duplicates against existing + in-batch contents <em>before</em> calling <code>aembed_documents</code> (<code class="fileref">agent.py:1117</code>). Only survivors are embedded, so literal repeats never incur an embedding API call; the 0.95 vector check is the second, costlier line of defense for semantic near-dupes.</p>
+  </div>
+
+  <div class="callout callout--design">
+    <p class="callout__title">Single-item path reuses the batch machinery</p>
+    <p><code>execute_action</code> just calls <code>execute_actions([action], batch_size=1)</code> (<code class="fileref">agent.py:1225</code>). There is no separate single-add code path &mdash; even one ADD goes through buffering and <code>_execute_add_batch_locked</code>, keeping dedup / locking logic in exactly one place.</p>
+  </div>
+
+  <div class="callout callout--note">
+    <p class="callout__title">Mutations persist eagerly; reads never write</p>
+    <p>Every successful ADD / UPDATE / DELETE calls <code>_save_memories</code> (rewriting both JSON and <code>.faiss</code>), so each write is durable but incurs a full-file rewrite. <code>search</code> / <code>keyword_search</code> never persist. <code>_load_or_rebuild_index</code> is the one read-time path that may write &mdash; when it rebuilds a stale or missing index.</p>
+  </div>
+</section>
+
+<section id="related">
+  <h2 id="related-h">Related</h2>
+  <div class="relbox">
+    <div>
+      <h4>Uses</h4>
+      <ul>
+        <li><a href="temporal-reasoning.html#overview">Temporal Reasoning</a> &mdash; STORED_AT / entry_time provenance</li>
+        <li><a href="learning-pipeline.html#overview">Learning Pipeline</a> &mdash; source of ADD / UPDATE / DELETE actions</li>
+      </ul>
+    </div>
+    <div>
+      <h4>Used by</h4>
+      <ul>
+        <li><a href="memory-system.html#overview">Memory System</a> &mdash; semantic + episodic layers wrap this store</li>
+        <li><a href="retrieval-pipeline.html#overview">Retrieval Pipeline</a> &mdash; calls <code>search</code> / <code>keyword_search</code> with dynamic thresholds</li>
+        <li><a href="self-correcting-retrieval.html#overview">Self-Correcting Retrieval</a> &mdash; REQUIRED_DATA fallback re-searches at 0.28</li>
+      </ul>
+    </div>
+    <div>
+      <h4>See also</h4>
+      <ul>
+        <li><a href="architecture.html#overview">Architecture</a> &mdash; where the store sits in the graph</li>
+        <li><a href="data-flow.html#overview">Request Lifecycle</a> &mdash; reads on input, writes on learning</li>
+        <li><a href="surprises.html#overview">Surprises &amp; Gotchas</a> &mdash; more sharp edges</li>
+        <li><a href="glossary.html#overview">Glossary</a> &mdash; concept index</li>
+      </ul>
+    </div>
+  </div>
+  <div class="pill-links">
+    <a href="retrieval-pipeline.html#concepts">HyDE planning</a>
+    <a href="memory-system.html#concepts">Memory layers</a>
+    <a href="temporal-reasoning.html#concepts">Temporal Truth Protocol</a>
+    <a href="learning-pipeline.html#implementation">Consolidation</a>
+  </div>
+</section>
+    </main>
+    <nav id="toc"></nav>
+  </div></div>
+  <footer class="page-footer"></footer>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

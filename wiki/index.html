@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quarq Agent · Codebase Knowledge Base</title>
+<meta name="description" content="A dense, interconnected knowledge base for the Quarq Agent codebase: a memory-first AI agent with local FAISS memory, hybrid retrieval, and self-correcting reasoning.">
+<meta name="generator" content="quarq-wiki">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebSite","name":"Quarq Agent Wiki","description":"Codebase knowledge base for the Quarq Agent memory-first AI agent.","about":"Quarq Agent"}
+</script>
+</head>
+<body data-page="index">
+<div class="scrim"></div>
+<aside id="sidebar"></aside>
+<div class="page">
+  <header id="topbar">
+    <button id="menu-toggle" aria-label="Toggle navigation">&#9776;</button>
+    <nav id="breadcrumb"></nav>
+    <div id="search-box">
+      <input id="search-input" type="search" placeholder="Search the wiki...  (press /)" autocomplete="off" spellcheck="false">
+      <div id="search-results"></div>
+    </div>
+    <button id="theme-toggle" aria-label="Toggle theme">&#9728;&#65039;</button>
+  </header>
+  <div class="content"><div class="content-grid">
+    <main class="content-inner">
+
+      <div class="hero" id="overview">
+        <div class="eyebrow">Quarq Agent · v0.4.0 · OSS release candidate</div>
+        <h1>A memory-first AI agent, fully mapped.</h1>
+        <p class="lead">Quarq Agent is a long-context personal-intelligence agent built around <strong>durable local memory</strong>, <strong>hybrid retrieval</strong>, and <strong>self-correcting reasoning</strong> &mdash; not a thin wrapper over a vector database, but a full memory-reasoning loop. This wiki distills the entire codebase into a navigable knowledge graph for humans and agents alike.</p>
+        <div class="hero__tags tag-row">
+          <span class="badge badge--concept">LangGraph StateGraph</span>
+          <span class="badge badge--concept">Local FAISS memory</span>
+          <span class="badge badge--concept">HyDE retrieval</span>
+          <span class="badge badge--concept">REQUIRED_DATA self-correction</span>
+          <span class="badge badge--model">gpt-4.1</span>
+          <span class="badge badge--model">gpt-4o-mini</span>
+          <span class="badge badge--model">text-embedding-3-large</span>
+        </div>
+      </div>
+
+      <section id="graph">
+        <h2 id="graph-h">The system at a glance</h2>
+        <p>One compact graph runs every request: <code>START &rarr; retrieve_memories &rarr; route_tools &rarr; generate_response &rarr; END</code>. Learning detaches into the background so the interactive path stays fast. <strong>Click any node</strong> to jump to its page.</p>
+        <pre class="mermaid">
+flowchart TB
+  U([User / API call]):::io --&gt; CN[agent_connector]:::core
+  CN --&gt; G{{LangGraph StateGraph}}:::core
+  G --&gt; R[retrieve_memories]:::node
+  R --&gt; T[route_tools]:::node
+  T --&gt; GEN[generate_response]:::node
+  GEN --&gt; E([END: response, metrics, contexts]):::io
+
+  R -. HyDE plan + hybrid search .-&gt; MEM[(FAISS memory<br/>semantic · episodic)]:::data
+  R -. routes rules .-&gt; PROC[(procedural rules)]:::data
+  T -. progressive skills .-&gt; SK[skill router]:::core
+  GEN -. ReAct max 5 .-&gt; TOOLS[email · calendar<br/>pdf · identity]:::core
+  GEN -. missing evidence .-&gt; RD{{REQUIRED_DATA<br/>fallback search}}:::warn
+  RD -. expanded context .-&gt; GEN
+  GEN ==&gt; LRN[background learning]:::learn
+  LRN ==&gt; MEM
+  LRN ==&gt; PROC
+
+  classDef io fill:#182033,stroke:#6ea8fe,color:#d7def0;
+  classDef core fill:#141b2e,stroke:#8b7bff,color:#d7def0;
+  classDef node fill:#13233a,stroke:#5fd0d4,color:#d7def0;
+  classDef data fill:#10261d,stroke:#5fd49a,color:#d7def0;
+  classDef warn fill:#2a1620,stroke:#f08a8a,color:#f0d7e0;
+  classDef learn fill:#241f10,stroke:#f3c969,color:#f0ead7;
+
+  click R "retrieval-pipeline.html" "Retrieval pipeline"
+  click T "tool-system.html" "Tool system"
+  click GEN "generation.html" "Generation & ReAct"
+  click MEM "vector-store.html" "Vector store"
+  click PROC "memory-system.html" "Memory system"
+  click SK "tool-system.html" "Skill router"
+  click TOOLS "tool-system.html" "Skills"
+  click RD "self-correcting-retrieval.html" "Self-correcting retrieval"
+  click LRN "learning-pipeline.html" "Learning pipeline"
+  click CN "api-deployment.html" "Connector & API"
+  click G "architecture.html" "Architecture"
+        </pre>
+        <p class="graph-caption">The four graph nodes (teal) are the spine; memory (green) is the substrate; self-correction (red) and background learning (amber) are what make recall both aggressive and truthful.</p>
+      </section>
+
+      <section id="metrics">
+        <h2 id="metrics-h">Why it matters</h2>
+        <div class="stat-grid">
+          <div class="stat"><div class="stat__num">98.2%</div><div class="stat__label">Local LongMemEval-S accuracy (491/500)</div></div>
+          <div class="stat"><div class="stat__num">3</div><div class="stat__label">Memory layers: semantic · episodic · procedural</div></div>
+          <div class="stat"><div class="stat__num">4</div><div class="stat__label">Graph nodes, one linear spine + 1 fallback loop</div></div>
+          <div class="stat"><div class="stat__num">~$5</div><div class="stat__label">Cost per average benchmark question</div></div>
+        </div>
+        <div class="callout callout--insight">
+          <p class="callout__title">The core thesis</p>
+          <p>Standard RAG fails long-memory tasks by retrieving the wrong memory, attaching the right memory to the wrong entity, confusing storage time with event time, or computing with nearby numbers that do not belong to the question. Quarq attacks all four failure modes directly &mdash; with <a href="retrieval-pipeline.html#overview">retrieval decomposition</a>, evidence attribution, <a href="temporal-reasoning.html#overview">temporal guardrails</a>, <a href="quantitative-reasoning.html#overview">numeric scope checks</a>, and a <a href="self-correcting-retrieval.html#overview">second-pass recovery path</a>.</p>
+        </div>
+      </section>
+
+      <section id="start">
+        <h2 id="start-h">Start here</h2>
+        <div class="card-grid">
+          <a class="card" href="architecture.html"><div class="card__icon">🏗️</div><div class="card__title">Architecture</div><div class="card__desc">The LangGraph StateGraph, its four nodes, and the shared AgentState.</div><span class="card__tag">Open &rarr;</span></a>
+          <a class="card" href="data-flow.html"><div class="card__icon">🔀</div><div class="card__title">Request Lifecycle</div><div class="card__desc">Trace one prompt end-to-end, from connector to learned memory.</div><span class="card__tag">Open &rarr;</span></a>
+          <a class="card" href="memory-system.html"><div class="card__icon">🧠</div><div class="card__title">Memory System</div><div class="card__desc">Semantic, episodic, and procedural layers on local disk.</div><span class="card__tag">Open &rarr;</span></a>
+          <a class="card" href="retrieval-pipeline.html"><div class="card__icon">🔎</div><div class="card__title">Retrieval Pipeline</div><div class="card__desc">HyDE planning, hybrid vector+keyword search, recall modes.</div><span class="card__tag">Open &rarr;</span></a>
+          <a class="card" href="self-correcting-retrieval.html"><div class="card__icon">🔁</div><div class="card__title">Self-Correcting Retrieval</div><div class="card__desc">REQUIRED_DATA: search again instead of guessing.</div><span class="card__tag">Open &rarr;</span></a>
+          <a class="card" href="surprises.html"><div class="card__icon">🤯</div><div class="card__title">Surprises &amp; Gotchas</div><div class="card__desc">The clever patterns and sharp edges worth knowing first.</div><span class="card__tag">Open &rarr;</span></a>
+        </div>
+      </section>
+
+      <section id="map">
+        <h2 id="map-h">Full map</h2>
+        <p>Eighteen interlinked pages, grouped by concern. Everything is keyboard-searchable (press <span class="kbd">/</span>) and cross-referenced.</p>
+        <div id="map-groups"></div>
+      </section>
+
+      <section id="how">
+        <h2 id="how-h">How to read this wiki</h2>
+        <dl class="deflist">
+          <dt>Condensed first</dt><dd>Every page opens with a 2&ndash;4 sentence executive summary, then layers depth: key concepts &rarr; implementation highlights &rarr; deep dive &rarr; insights/gotchas &rarr; related links.</dd>
+          <dt>Densely cross-linked</dt><dd>Concepts owned by another page link to it. Each page ends with <em>Uses / Used by / See also</em>. Follow the graph, don't read linearly.</dd>
+          <dt>Agent-friendly</dt><dd>Predictable section ids, JSON-LD metadata, a machine-readable <a href="concepts.json">concepts.json</a> knowledge graph, and a client-side <a href="glossary.html">concept index</a>. Fully static &mdash; deploy the folder anywhere.</dd>
+          <dt>Source-anchored</dt><dd>Code references appear as chips like <code class="fileref">agent.py:1517</code> so you can jump straight to the truth.</dd>
+        </dl>
+      </section>
+
+    </main>
+    <nav id="toc"></nav>
+  </div></div>
+  <footer class="page-footer"></footer>
+</div>
+<script>
+  // Render the full grouped map from the shared manifest in app.js
+  window.QUARQ_PAGE_READY = function (ctx) {
+    var groups = {};
+    var order = [];
+    ctx.PAGES.forEach(function (p) {
+      if (p.id === "index") return;
+      if (!groups[p.group]) { groups[p.group] = []; order.push(p.group); }
+      groups[p.group].push(p);
+    });
+    var html = "";
+    order.forEach(function (g) {
+      html += '<h3 id="grp-' + g.toLowerCase().replace(/[^a-z]+/g, "-") + '">' + g + '</h3><div class="card-grid">';
+      groups[g].forEach(function (p) {
+        html += '<a class="card" href="' + p.id + '.html"><div class="card__icon">' + p.icon + '</div>' +
+                '<div class="card__title">' + p.title + '</div>' +
+                '<div class="card__desc">' + p.blurb + '</div><span class="card__tag">Open &rarr;</span></a>';
+      });
+      html += '</div>';
+    });
+    var el = document.getElementById("map-groups");
+    if (el) el.innerHTML = html;
+  };
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

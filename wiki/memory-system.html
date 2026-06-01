@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memory System · Quarq Agent Wiki</title>
+<meta name="description" content="Quarq is a memory-first agent with three layers: semantic facts and episodic events live in per-agent FAISS+JSON vector stores, while procedural rules">
+<meta name="generator" content="quarq-wiki">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"TechArticle","headline":"Memory System - Quarq Agent","description":"Quarq is a memory-first agent with three layers: semantic facts and episodic events live in per-agent FAISS+JSON vector stores, while procedural rules","about":"Quarq Agent codebase","isPartOf":{"@type":"WebSite","name":"Quarq Agent Wiki"},"keywords":"Semantic memory, Episodic memory, Procedural memory, Vector record shape, Canonical formatted line, Recency sorting, Prompt formatting, AGENT_ID namespacing"}
+</script>
+</head>
+<body data-page="memory-system">
+<div class="scrim"></div>
+<aside id="sidebar"></aside>
+<div class="page">
+  <header id="topbar">
+    <button id="menu-toggle" aria-label="Toggle navigation">&#9776;</button>
+    <nav id="breadcrumb"></nav>
+    <div id="search-box">
+      <input id="search-input" type="search" placeholder="Search the wiki...  (press /)" autocomplete="off" spellcheck="false">
+      <div id="search-results"></div>
+    </div>
+    <button id="theme-toggle" aria-label="Toggle theme">&#9728;&#65039;</button>
+  </header>
+  <div class="content"><div class="content-grid">
+    <main class="content-inner">
+<div class="page-title-wrap">
+  <div class="eyebrow">Memory &amp; Retrieval</div>
+  <h1>Memory System</h1>
+  <p class="lead">Three local memory layers &mdash; semantic facts and episodic events in FAISS, procedural rules in JSON &mdash; all keyed by <code>AGENT_ID</code> and stitched into prompts via a canonical timestamped line.</p>
+  <div class="tag-row">
+    <span class="badge badge--type">3 memory layers</span>
+    <span class="badge badge--model">text-embedding-3-large (1536d)</span>
+    <span class="badge"><code class="fileref">agent.py:961</code> VectorMemoryManager</span>
+    <span class="badge badge--type">rules.json vs memories.json</span>
+    <span class="badge"><code class="fileref">local_memory/&lt;AGENT_ID&gt;/</code></span>
+    <span class="badge badge--warn">dedup threshold 0.95</span>
+  </div>
+</div>
+
+<section id="overview">
+  <h2 id="overview-h">Overview</h2>
+  <div class="summary">
+    <p>Quarq is a memory-first agent built on three layers. <strong>Semantic</strong> facts (durable identity/preferences) and <strong>episodic</strong> events (time-stamped history) live in per-agent FAISS + JSON vector stores; <strong>procedural</strong> rules (behavioral constraints) live in a plain JSON file with no embeddings. Everything is namespaced under <code>local_memory/&lt;AGENT_ID&gt;/</code>, so reusing an <code>AGENT_ID</code> resumes a profile and changing it forks a clean one. Records are surfaced to prompts as a single canonical line <code>[STORED_AT: ...] [ID: ...] content</code> that downstream helpers sort by recency and relabel into ordinal &ldquo;Memory N &mdash; newest/oldest&rdquo; tags.</p>
+  </div>
+  <p>One class, <code>VectorMemoryManager</code>, backs both vector layers (instances <code>semantic_db</code> and <code>episodic_db</code>). Procedural memory is deliberately <em>not</em> a vector store &mdash; it is recalled by LLM-driven tag routing instead of cosine similarity. The diagram below shows how the three layers feed the retrieval node and, from there, the prompt-ready context.</p>
+  <pre class="mermaid">flowchart TD
+  ID[AGENT_ID namespacing] --&gt; SEM[semantic_db]
+  ID --&gt; EPI[episodic_db]
+  ID --&gt; PROC[rules.json]
+  SEM --&gt; R[retrieve_memories_node]
+  EPI --&gt; R
+  PROC --&gt; R
+  R --&gt; SORT[sort_memories_by_recency]
+  SORT --&gt; FMT[format_memory_context_for_prompt]
+  FMT --&gt; P[Generation / Fallback prompts]</pre>
+  <div class="pill-links">
+    <a href="vector-store.html#overview">Vector Store (FAISS)</a>
+    <a href="retrieval-pipeline.html#overview">Retrieval Pipeline</a>
+    <a href="learning-pipeline.html#overview">Learning Pipeline</a>
+    <a href="temporal-reasoning.html#overview">Temporal Reasoning</a>
+  </div>
+</section>
+
+<section id="concepts">
+  <h2 id="concepts-h">Key Concepts</h2>
+  <dl class="deflist">
+    <dt>Semantic memory</dt>
+    <dd>Durable user facts (identity, preferences, relationships, possessions, statuses). Stored as vectors in <code>local_memory/&lt;AGENT_ID&gt;/semantic_memory/</code> via the <code>VectorMemoryManager("Semantic")</code> instance <code>semantic_db</code> (<code class="fileref">agent.py:1281</code>).</dd>
+
+    <dt>Episodic memory</dt>
+    <dd>Time-stamped events and interaction history (what happened, when, who, what was decided). Stored as vectors in <code>local_memory/&lt;AGENT_ID&gt;/episodic_memory/</code> via <code>episodic_db</code>; it is also the sink for <a href="structured-artifacts.html#overview">structured-artifact extraction</a>.</dd>
+
+    <dt>Procedural memory</dt>
+    <dd>Behavioral rules (tone, formatting, forbidden wording, project constraints). Stored as a flat JSON list in <code>local_memory/&lt;AGENT_ID&gt;/procedural_memory/rules.json</code> &mdash; <strong>not</strong> a vector store. Each rule carries <code>id</code>/<code>agent_id</code>/<code>rule</code>/<code>reasoning</code>/<code>target_entity</code>/<code>tags</code>/<code>created_at</code>/<code>updated_at</code> (<code class="fileref">agent.py:1335</code>).</dd>
+
+    <dt>Vector record shape</dt>
+    <dd>Each semantic/episodic record is a dict: <code>id</code> (uuid4), <code>agent_id</code>, <code>memory_type</code> (<code>"Semantic"</code>/<code>"Episodic"</code>), <code>content</code>, <code>embedding</code> (1536-float list), <code>created_at</code>, <code>updated_at</code> &mdash; persisted in <code>memories.json</code> next to an <code>index.faiss</code> (<code class="fileref">agent.py:1086</code>).</dd>
+
+    <dt>Canonical formatted line</dt>
+    <dd><code>_format_memory</code> renders a record as <code>[STORED_AT: {created_at}] [ID: {id}] {content}</code>. This single string is the contract that <code>search</code>/<code>keyword_search</code> emit and that recency sorting + prompt formatting parse (<code class="fileref">agent.py:1035</code>).</dd>
+
+    <dt>Recency sorting</dt>
+    <dd><code>sort_memories_by_recency</code> regex-parses the <code>[STORED_AT: ...]</code> (or bare timestamp) out of each line, sorts newest-first, and caps to <code>max_lines</code> (15 default; 70 in the retrieval node) as token protection (<code class="fileref">agent.py:1401</code>).</dd>
+
+    <dt>Prompt formatting</dt>
+    <dd><code>format_memory_context_for_prompt</code> strips <code>[STORED_AT:]</code> (and <code>[ID:]</code> unless <code>keep_ids</code>) and relabels lines per-section as &ldquo;Memory 1 &mdash; newest&rdquo; &hellip; &ldquo;Memory N &mdash; oldest&rdquo;, honoring <code>[SEMANTIC]</code>/<code>[EPISODIC]</code>/<code>[PROCEDURAL]</code> section headers (<code class="fileref">agent.py:1428</code>).</dd>
+
+    <dt>AGENT_ID namespacing</dt>
+    <dd><code>AGENT_ID</code> (env, default <code>"local_agent"</code>) is sanitized via regex to <code>LOCAL_AGENT_ID</code> and forms <code>LOCAL_AGENT_MEMORY_DIR</code>. All three layers nest under it, giving per-agent isolation (used heavily for parallel <a href="benchmarks.html#overview">benchmark workers</a>).</dd>
+
+    <dt>Tag routing</dt>
+    <dd>Procedural rules are tagged; the retrieval node asks <span class="badge badge--model">gpt-4o-mini</span> (<code>retrieval_llm</code>) to pick relevant tags (always including <code>"global"</code>), then filters <code>all_rules</code> by tag match before formatting &mdash; so the model sees only relevant rules, not every rule forever (<code class="fileref">agent.py:1850</code>).</dd>
+  </dl>
+</section>
+
+<section id="implementation">
+  <h2 id="implementation-h">Implementation Highlights</h2>
+
+  <h3 id="store-wiring">Per-type store wiring in <code>VectorMemoryManager.__init__</code></h3>
+  <p>One class backs both the semantic and episodic layers. The constructor argument <code>memory_type</code> derives the folder name (lowercased + <code>_memory</code>), the FAISS index file, and the JSON store file. <code>dim</code> is hardcoded to 1536, matching the <code>embed_client</code> dimensions. Two module-level singletons, <code>semantic_db</code> and <code>episodic_db</code>, are instantiated at import time &mdash; which is what creates the on-disk directories.</p>
+  <pre><code class="language-python">def __init__(self, memory_type: str):
+    self.memory_type = memory_type
+    self.dim = 1536
+    self.folder = os.path.join(
+        LOCAL_AGENT_MEMORY_DIR, f"{memory_type.lower()}_memory"
+    )
+    self.index_file = os.path.join(self.folder, "index.faiss")
+    self.store_file = os.path.join(self.folder, "memories.json")</code></pre>
+  <p class="caption"><code class="fileref">agent.py:964</code> &mdash; <code>memory_type</code> drives folder/index/store paths.</p>
+
+  <h3 id="record-shape">The canonical record shape and formatted line</h3>
+  <p>ADD actions append a dict with exactly the seven documented fields; <code>_format_memory</code> turns that dict into the single string contract used everywhere downstream. <code>created_at</code> can come from the action itself (<code>entry_time</code>/<code>timestamp</code>/<code>stored_at</code>) via <code>_action_entry_time</code>, so backdated/imported events keep their real time rather than wall-clock <code>now</code>.</p>
+  <pre><code class="language-python">self.memories.append(
+    {
+        "id": str(uuid.uuid4()),
+        "agent_id": AGENT_ID,
+        "memory_type": self.memory_type,
+        "content": content,
+        "embedding": embedding,
+        "created_at": now,
+        "updated_at": now,
+    }
+)</code></pre>
+  <p class="caption"><code class="fileref">agent.py:1086</code> &mdash; vector record fields written to <code>memories.json</code>.</p>
+  <p>The formatter that wraps it:</p>
+  <pre><code class="language-python">def _format_memory(self, memory: dict) -&gt; str:
+    return (
+        f"[STORED_AT: {memory.get('created_at', self._now())}] "
+        f"[ID: {memory['id']}] {memory['content']}"
+    )</code></pre>
+  <p class="caption"><code class="fileref">agent.py:1035</code> &mdash; the load-bearing serialization contract.</p>
+
+  <h3 id="namespacing">AGENT_ID namespacing roots all three layers</h3>
+  <p><code>AGENT_ID</code> is read from env (default <code>"local_agent"</code>), sanitized to strip filesystem-hostile chars, then combined with <code>LOCAL_MEMORY_ROOT</code> into <code>LOCAL_AGENT_MEMORY_DIR</code>. Every store path (both vector folders and <code>PROCEDURAL_DIR</code>) is built from this, so a fresh <code>AGENT_ID</code> yields a completely isolated profile and a reused one shares memory.</p>
+  <pre><code class="language-python">AGENT_ID = os.getenv("AGENT_ID") or "local_agent"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+LOCAL_AGENT_ID = re.sub(r"[^a-zA-Z0-9_.-]", "_", AGENT_ID)
+LOCAL_MEMORY_ROOT = os.getenv("LOCAL_MEMORY_ROOT", os.path.join(BASE_DIR, "local_memory"))
+LOCAL_AGENT_MEMORY_DIR = os.path.join(LOCAL_MEMORY_ROOT, LOCAL_AGENT_ID)</code></pre>
+  <p class="caption"><code class="fileref">agent.py:39</code> &mdash; sanitized <code>AGENT_ID</code> forms the memory root.</p>
+
+  <h3 id="procedural-flatfile">Procedural rules: flat-file load / save / clear</h3>
+  <p>Procedural memory bypasses FAISS entirely. <code>_load_rules_file</code>/<code>_save_rules_file</code> read/write <code>rules.json</code> as a JSON list; <code>save_procedural_rules</code> appends new rule objects (with uuid, tags, <code>target_entity</code> default <code>"global"</code>, timestamps); <code>clear_procedural_rules</code> just writes <code>[]</code>. <code>load_procedural_rules</code> runs the blocking read in a thread and returns rules sorted newest-first by <code>created_at</code>.</p>
+  <pre><code class="language-python">def save_procedural_rules(valid_rules: list):
+    rules = _load_rules_file()
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    for rule_obj in valid_rules:
+        rules.append(
+            {
+                "id": str(uuid.uuid4()),
+                "agent_id": AGENT_ID,
+                "rule": rule_obj.get("rule"),
+                "reasoning": rule_obj.get("reasoning", ""),
+                "target_entity": rule_obj.get("target_entity", "global"),
+                "tags": rule_obj.get("tags", []),
+                "created_at": now,
+                "updated_at": now,
+            }
+        )
+
+    _save_rules_file(rules)</code></pre>
+  <p class="caption"><code class="fileref">agent.py:1335</code> &mdash; procedural rules are appended to a plain JSON list.</p>
+
+  <h3 id="recency-sort">Recency sorting with regex timestamp extraction</h3>
+  <p><code>sort_memories_by_recency</code> operates on the already-formatted text block (not the record objects). It regex-extracts the timestamp (optionally prefixed by <code>STORED_AT:</code>), parses it, sorts descending, and hard-caps to <code>max_lines</code> for token safety. Lines with unparseable timestamps fall to <code>datetime.min</code> (bottom). The retrieval node calls it with <code>max_lines=70</code> for semantic/episodic and the default 15 for procedural.</p>
+  <pre><code class="language-python">def extract_timestamp(line):
+    match = re.search(
+    r"\[(?:STORED_AT:\s*)?(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]",
+    line,
+)
+    if match:
+        try:
+            return datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%S")
+        except Exception:
+            return datetime.min
+    return datetime.min</code></pre>
+  <p class="caption"><code class="fileref">agent.py:1408</code> &mdash; timestamp regex tolerates bare or <code>STORED_AT</code>-prefixed times.</p>
+
+  <h3 id="prompt-labels">Prompt formatting strips metadata and adds ordinal recency labels</h3>
+  <p><code>format_memory_context_for_prompt</code> removes <code>[STORED_AT:]</code> (and <code>[ID:]</code> unless <code>keep_ids=True</code>), collapses whitespace, respects <code>[SEMANTIC]</code>/<code>[EPISODIC]</code>/<code>[PROCEDURAL]</code> section headers, and relabels each line so the LLM sees explicit recency ordering. A single line becomes &ldquo;Memory 1 &mdash; newest and oldest&rdquo;; otherwise the first is &ldquo;newest&rdquo; and the last &ldquo;oldest&rdquo;. This is what the <a href="generation.html#overview">generation</a> and <a href="self-correcting-retrieval.html#overview">fallback</a> nodes feed into prompts.</p>
+  <pre><code class="language-python">if total == 1:
+    label = "Memory 1 - newest and oldest"
+elif idx == 1:
+    label = "Memory 1 - newest"
+elif idx == total:
+    label = f"Memory {idx} - oldest"
+else:
+    label = f"Memory {idx}"
+
+formatted.append(f"[{label}] {cleaned}")</code></pre>
+  <p class="caption"><code class="fileref">agent.py:1452</code> &mdash; ordinal recency labels replace raw timestamps for the LLM.</p>
+
+  <h3 id="dedup">Vector dedup at ADD time (two-stage)</h3>
+  <p>Adds are deduplicated twice: <code>_execute_add_batch_locked</code> normalizes whitespace/case of content and skips exact textual duplicates against existing memories; then a FAISS cosine search (vectors are L2-normalized, so <code>IndexFlatIP</code> scores &asymp; cosine) skips any candidate whose top match scores <code>&gt;= 0.95</code>. By contrast, <code>search()</code> defaults to <code>top_k=10</code> and a much lower relevance threshold of <code>0.38</code>.</p>
+  <pre><code class="language-python">if self.index.ntotal &gt; 0:
+    scores, _ = self.index.search(vector, 1)
+    if scores[0][0] &gt;= 0.95:
+        print(f"🔄 [Memory] Skipped duplicate {self.memory_type} ADD.")
+        continue</code></pre>
+  <p class="caption"><code class="fileref">agent.py:1152</code> &mdash; 0.95 cosine = near-duplicate, skipped.</p>
+  <p>See the <a href="vector-store.html#implementation">Vector Store</a> page for the full FAISS index lifecycle, and the <a href="learning-pipeline.html#overview">Learning Pipeline</a> for how ADD/UPDATE/DELETE actions are produced.</p>
+
+  <h3 id="layer-table">Three layers at a glance</h3>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>Layer</th><th>Backend</th><th>On disk</th><th>Recall mechanism</th><th>Instance / file</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Semantic</td>
+          <td>FAISS <code>IndexFlatIP</code> + JSON</td>
+          <td><code>semantic_memory/index.faiss</code> + <code>memories.json</code></td>
+          <td>Vector cosine search (threshold 0.38)</td>
+          <td><code>semantic_db</code></td>
+        </tr>
+        <tr>
+          <td>Episodic</td>
+          <td>FAISS <code>IndexFlatIP</code> + JSON</td>
+          <td><code>episodic_memory/index.faiss</code> + <code>memories.json</code></td>
+          <td>Vector cosine search (threshold 0.38)</td>
+          <td><code>episodic_db</code></td>
+        </tr>
+        <tr>
+          <td>Procedural</td>
+          <td>Plain JSON list (no FAISS, no embeddings)</td>
+          <td><code>procedural_memory/rules.json</code></td>
+          <td>LLM tag routing (always incl. <code>"global"</code>)</td>
+          <td><code>rules.json</code></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 id="threshold-table">Similarity thresholds &amp; caps</h3>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>Constant</th><th>Value</th><th>Where</th><th>Meaning</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Dedup threshold</td><td><code>0.95</code></td><td><code class="fileref">agent.py:1152</code> (ADD)</td><td>&ge; means too similar &rarr; skip the ADD</td></tr>
+        <tr><td>Relevance threshold</td><td><code>0.38</code></td><td><code class="fileref">agent.py:1229</code> (<code>search</code> default)</td><td>&lt; means not relevant &rarr; drop the hit</td></tr>
+        <tr><td>Deep-mode threshold</td><td><code>0.28</code></td><td><code class="fileref">agent.py:1744</code> (retrieval node)</td><td>Looser recall when <code>search_mode == "deep"</code></td></tr>
+        <tr><td>Recency cap (vectors)</td><td><code>70</code></td><td><code class="fileref">agent.py:1781</code></td><td><code>max_lines</code> for semantic/episodic</td></tr>
+        <tr><td>Recency cap (default)</td><td><code>15</code></td><td><code class="fileref">agent.py:1401</code></td><td><code>sort_memories_by_recency</code> default</td></tr>
+        <tr><td>Rule limit</td><td><code>8</code></td><td><code class="fileref">agent.py:1864</code></td><td><code>get_formatted_rules_with_ids</code> in retrieval node</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="deep">
+  <h2 id="deep-h">Deep Dive &amp; Edge Cases</h2>
+
+  <details>
+    <summary>FAISS index self-heals on load mismatch</summary>
+    <p><code>_load_or_rebuild_index</code> only trusts the persisted <code>index.faiss</code> when <code>index.ntotal == len(self.memories)</code>; otherwise it rebuilds the index from the embeddings stored in <code>memories.json</code> and re-saves. <code>memories.json</code> (which keeps the raw embedding per record) is therefore the source of truth, and the <code>.faiss</code> file is a derived cache. See <a href="vector-store.html#implementation">Vector Store</a> for the rebuild path.</p>
+    <pre><code class="language-python">def _load_or_rebuild_index(self):
+    if os.path.exists(self.index_file):
+        try:
+            index = faiss.read_index(self.index_file)
+            if index.ntotal == len(self.memories):
+                return index
+        except Exception as e:
+            print(f"⚠️ [Memory] Failed to load FAISS index: {e}")
+
+    self.index = self._new_index()
+    self._rebuild_index()
+    self._save_memories()
+    return self.index</code></pre>
+    <p class="caption"><code class="fileref">agent.py:1021</code></p>
+  </details>
+
+  <details>
+    <summary>Backdated timestamps via <code>_action_entry_time</code></summary>
+    <p>Before falling back to <code>now()</code>, ADD pulls <code>created_at</code> from the incoming action under any of the keys <code>created_at</code>/<code>entry_time</code>/<code>timestamp</code>/<code>stored_at</code>. This is how an imported or LLM-extracted episodic event keeps its <em>real</em> date in <code>STORED_AT</code> rather than the moment it was learned &mdash; central to <a href="temporal-reasoning.html#overview">Temporal Reasoning</a>.</p>
+    <pre><code class="language-python">def _action_entry_time(self, action: dict, default_time: str) -&gt; str:
+    for key in ("created_at", "entry_time", "timestamp", "stored_at"):
+        value = action.get(key)
+        if value:
+            return str(value)
+    return default_time</code></pre>
+    <p class="caption"><code class="fileref">agent.py:1041</code></p>
+  </details>
+
+  <details>
+    <summary>API-safe wipe drains in-flight learning first</summary>
+    <p><code>wipe_all_memories_for_api</code> awaits <code>wait_for_pending_learning_before_wipe</code> (gathering <code>PENDING_LEARNING_TASKS</code>) before <code>wipe_all_memories</code> clears both vector stores and the rules file. Without this drain, a benchmark or external wipe could race background learning tasks that re-create memories after the wipe. <code>VectorMemoryManager.clear()</code> <code>rmtree</code>s the whole folder, then recreates it.</p>
+    <pre><code class="language-python">async def wipe_all_memories_for_api():
+    """API-safe memory wipe used by benchmark/external callers."""
+    await wait_for_pending_learning_before_wipe()
+    await wipe_all_memories()</code></pre>
+    <p class="caption"><code class="fileref">agent.py:1381</code></p>
+  </details>
+
+  <details>
+    <summary>Procedural tag routing: how the model picks rules</summary>
+    <p>When rules exist, the retrieval node collects every distinct tag, asks <code>retrieval_llm</code> (gpt-4o-mini) for a JSON object of relevant tags, and then keeps any rule whose tags intersect the requested set <em>or</em> carry <code>"global"</code>. The matched set is formatted via <code>get_formatted_rules_with_ids(matched_rules, limit=8)</code>. If JSON parsing fails, it falls back to the most recent rules (also limit 8).</p>
+    <pre><code class="language-python">if (
+    any(tag in rule_tags for tag in requested_tags)
+    or "global" in rule_tags
+):
+    matched_rules.append(rule)
+
+# Use the formatter to attach IDs and apply the Hard Limit
+procedural_result = get_formatted_rules_with_ids(matched_rules, limit=8)</code></pre>
+    <p class="caption"><code class="fileref">agent.py:1857</code></p>
+  </details>
+
+  <details>
+    <summary>keyword_search shares the same formatted-line contract</summary>
+    <p>The non-vector <code>keyword_search</code> path scans <code>content</code> substrings and emits records through the very same <code>_format_memory</code> line. The retrieval node merges vector and keyword hits, deduplicates by extracted <code>[ID:]</code>, then sorts &mdash; reusing one serialization across both search modes. Details on the hybrid merge live in the <a href="retrieval-pipeline.html#implementation">Retrieval Pipeline</a>.</p>
+    <pre><code class="language-python">for memory in self.memories:
+    if clean_kw in memory.get("content", "").lower():
+        results[memory["id"]] = self._format_memory(memory)
+        if len(results) &gt;= top_k:
+            break</code></pre>
+    <p class="caption"><code class="fileref">agent.py:1261</code></p>
+  </details>
+</section>
+
+<section id="gotchas">
+  <h2 id="gotchas-h">Insights &amp; Gotchas</h2>
+
+  <div class="callout callout--design">
+    <p class="callout__title">Procedural memory is NOT a vector store</p>
+    <p>Unlike semantic/episodic, procedural rules live in a single <code>rules.json</code> list with no FAISS index and no embeddings. Recall is by LLM-driven tag routing (gpt-4o-mini picks tags, always including <code>"global"</code>), not by cosine similarity. So the <code>procedural_memory/</code> folder contains only <code>rules.json</code>, while semantic/episodic folders contain <code>index.faiss</code> + <code>memories.json</code>. <span class="badge"><code class="fileref">agent.py:1303</code></span></p>
+  </div>
+
+  <div class="callout callout--gotcha">
+    <p class="callout__title">Two similarity thresholds with opposite meanings</p>
+    <p><code>0.95</code> is the dedup threshold at ADD (<code>&gt;=</code> means too similar, <em>skip</em>). <code>0.38</code> is the retrieval relevance threshold in <code>search()</code> (<code>&lt;</code> means not relevant, <em>drop</em>). Confusing them inverts behavior &mdash; one keeps memories <em>out</em>, the other lets them <em>in</em>. <span class="badge"><code class="fileref">agent.py:1229</code></span></p>
+  </div>
+
+  <div class="callout callout--surprise">
+    <p class="callout__title">Recency sorting parses text, not objects</p>
+    <p><code>sort_memories_by_recency</code> and <code>format_memory_context_for_prompt</code> operate on the formatted string block produced by <code>_format_memory</code>, re-parsing timestamps/IDs out of text rather than working with the record dicts. The <code>[STORED_AT: ...] [ID: ...] content</code> line is thus a load-bearing serialization contract: changing <code>_format_memory</code>'s format would silently break recency sorting and prompt cleaning. <span class="badge"><code class="fileref">agent.py:1035</code></span></p>
+  </div>
+
+  <div class="callout callout--warning">
+    <p class="callout__title">created_at can be backdated from the action</p>
+    <p><code>_action_entry_time</code> pulls <code>created_at</code> from the incoming action (keys <code>created_at</code>/<code>entry_time</code>/<code>timestamp</code>/<code>stored_at</code>) before falling back to <code>now()</code>. So an episodic event's <code>STORED_AT</code> may reflect the event's real date, not when it was learned &mdash; important for <a href="temporal-reasoning.html#gotchas">temporal reasoning</a> and for recency-sort ordering (a newly-learned old event can sort below a recent one). <span class="badge"><code class="fileref">agent.py:1041</code></span></p>
+  </div>
+
+  <div class="callout callout--insight">
+    <p class="callout__title">FAISS index self-heals on load mismatch</p>
+    <p><code>_load_or_rebuild_index</code> trusts the persisted <code>index.faiss</code> only if <code>index.ntotal == len(self.memories)</code>; otherwise it rebuilds from embeddings stored in <code>memories.json</code> and re-saves. <code>memories.json</code> is the source of truth; the <code>.faiss</code> file is a derived cache. <span class="badge"><code class="fileref">agent.py:1021</code></span></p>
+  </div>
+
+  <div class="callout callout--note">
+    <p class="callout__title">max_lines defaults differ between callers</p>
+    <p><code>sort_memories_by_recency</code> defaults to <code>max_lines=15</code>, but the retrieval node passes <code>70</code> for semantic/episodic (<code>combined_semantic</code>/<code>combined_episodic</code>) and uses the default for procedural after limiting rules to 8 via <code>get_formatted_rules_with_ids</code>. The 15-line cap is also the default rule limit in <code>get_formatted_rules_with_ids</code>. <span class="badge"><code class="fileref">agent.py:1781</code></span></p>
+  </div>
+
+  <div class="callout callout--tip">
+    <p class="callout__title">keep_ids toggles whether the LLM can cite memory IDs</p>
+    <p><code>format_memory_context_for_prompt</code> strips <code>[ID:]</code> by default but keeps it when <code>keep_ids=True</code>. Generation/fallback prompts use <code>keep_ids=False</code> (clean text), while the <a href="learning-pipeline.html#overview">learning/memory-editor</a> prompts keep IDs so the editor LLM can emit UPDATE/DELETE actions targeting specific records by uuid. <span class="badge"><code class="fileref">agent.py:1428</code></span></p>
+  </div>
+</section>
+
+<section id="related">
+  <h2 id="related-h">Related</h2>
+  <div class="relbox">
+    <div>
+      <h4>Uses</h4>
+      <ul>
+        <li><a href="vector-store.html#overview">Vector Store (FAISS)</a> &mdash; the FAISS index + embedding backend</li>
+        <li><a href="structured-artifacts.html#overview">Structured Artifacts</a> &mdash; extractors that feed episodic memory</li>
+        <li><a href="temporal-reasoning.html#overview">Temporal Reasoning</a> &mdash; storage vs. event time semantics</li>
+      </ul>
+    </div>
+    <div>
+      <h4>Used by</h4>
+      <ul>
+        <li><a href="retrieval-pipeline.html#overview">Retrieval Pipeline</a> &mdash; searches all three layers per turn</li>
+        <li><a href="learning-pipeline.html#overview">Learning Pipeline</a> &mdash; writes ADD/UPDATE/DELETE actions</li>
+        <li><a href="generation.html#overview">Generation &amp; ReAct</a> &mdash; consumes prompt-ready memory context</li>
+        <li><a href="self-correcting-retrieval.html#overview">Self-Correcting Retrieval</a> &mdash; re-searches on REQUIRED_DATA gaps</li>
+      </ul>
+    </div>
+    <div>
+      <h4>See also</h4>
+      <ul>
+        <li><a href="architecture.html#overview">Architecture</a> &mdash; the StateGraph nodes and state</li>
+        <li><a href="data-flow.html#overview">Request Lifecycle</a> &mdash; one prompt end to end</li>
+        <li><a href="benchmarks.html#overview">Benchmarks &amp; Eval</a> &mdash; per-worker AGENT_ID isolation</li>
+        <li><a href="surprises.html#overview">Surprises &amp; Gotchas</a> &mdash; more non-obvious decisions</li>
+        <li><a href="glossary.html#overview">Glossary &amp; Concepts</a> &mdash; every concept indexed</li>
+      </ul>
+    </div>
+  </div>
+</section>
+    </main>
+    <nav id="toc"></nav>
+  </div></div>
+  <footer class="page-footer"></footer>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

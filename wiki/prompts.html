@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prompt Catalog · Quarq Agent Wiki</title>
+<meta name="description" content="Quarq drives every LLM call from a small set of large, hand-tuned prompt templates concentrated in agent.py (plus the skill router and the eval judge)">
+<meta name="generator" content="quarq-wiki">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"TechArticle","headline":"Prompt Catalog - Quarq Agent","description":"Quarq drives every LLM call from a small set of large, hand-tuned prompt templates concentrated in agent.py (plus the skill router and the eval judge)","about":"Quarq Agent codebase","isPartOf":{"@type":"WebSite","name":"Quarq Agent Wiki"},"keywords":"HyDE retrieval-plan prompt, search_mode / dynamic threshold, Procedural tag-routing prompt, Skill router prompt, system_instruction, REQUIRED_DATA flag, <thinking> evidence table, Override/fallback prompt"}
+</script>
+</head>
+<body data-page="prompts">
+<div class="scrim"></div>
+<aside id="sidebar"></aside>
+<div class="page">
+  <header id="topbar">
+    <button id="menu-toggle" aria-label="Toggle navigation">&#9776;</button>
+    <nav id="breadcrumb"></nav>
+    <div id="search-box">
+      <input id="search-input" type="search" placeholder="Search the wiki...  (press /)" autocomplete="off" spellcheck="false">
+      <div id="search-results"></div>
+    </div>
+    <button id="theme-toggle" aria-label="Toggle theme">&#9728;&#65039;</button>
+  </header>
+  <div class="content"><div class="content-grid">
+    <main class="content-inner">
+<div class="page-title-wrap">
+  <div class="eyebrow">Capabilities</div>
+  <h1>Prompt Catalog</h1>
+  <p class="lead">A tour of the eight prompt templates that steer each LLM call &mdash; who runs them, what they must return, and the few rules that matter most.</p>
+  <div class="tag-row">
+    <span class="badge badge--model">agent.py</span>
+    <span class="badge badge--model">gpt-4o-mini</span>
+    <span class="badge badge--model">gpt-4.1</span>
+    <span class="badge badge--model">gpt-5</span>
+    <span class="badge badge--concept">REQUIRED_DATA self-correction</span>
+    <span class="badge badge--type">strict JSON contract</span>
+  </div>
+</div>
+
+<section id="overview">
+  <h2 id="overview-h">Overview</h2>
+  <div class="summary">
+    <p>Quarq drives every LLM call from a small set of large, hand-tuned prompt templates concentrated in <code class="fileref">agent.py</code> (plus the skill router and the eval judge). A cheap <span class="badge badge--model">gpt-4o-mini</span> runs the HyDE retrieval-plan, the procedural tag-routing prompt, and the skill router; <span class="badge badge--model">gpt-4.1</span> runs the heavyweight generation <code>system_instruction</code> (identity + REQUIRED_DATA skepticism + temporal/quantitative grounding + a mandatory <code>&lt;thinking&gt;</code> evidence table + a strict JSON answer contract) plus the three learning functions (four learning behaviors); <span class="badge badge--model">gpt-5</span> runs the binary YES/NO judge in the benchmark runner. The generation prompt and its REQUIRED_DATA fallback are near-mirror twins differing mainly in that the fallback forbids re-flagging REQUIRED_DATA.</p>
+  </div>
+  <p>Every model call in the pipeline is just a prompt template filled with retrieved context and the live system date. The prompts split cleanly by job: <strong>planning/routing</strong> (small structured outputs, run on the cheap model), <strong>generation</strong> (the answer-grounding behemoth), <strong>learning</strong> (background memory editors), and <strong>evaluation</strong> (the offline judge). The diagram below shows which model runs which template and how they chain.</p>
+  <pre class="mermaid">flowchart TD
+  MINI[gpt-4o-mini] --&gt; HY[HyDE plan]
+  MINI --&gt; TAG[Tag routing]
+  MINI --&gt; RT[Skill router]
+  HY --&gt; SYS[system_instruction]
+  TAG --&gt; FUP[final_user_prompt]
+  G41[gpt-4.1] --&gt; SYS
+  SYS --&gt; RD{REQUIRED_DATA?}
+  RD --&gt;|yes| FB[Fallback override]
+  RD --&gt;|no| ANS[agent_response]
+  FB --&gt; ANS
+  ANS --&gt; LRN[Learning editors]
+  G41 --&gt; LRN
+  G5[gpt-5] --&gt; JUDGE[Binary judge]
+  JUDGE --&gt; VERDICT[YES / NO verdict]</pre>
+  <div class="pill-links">
+    <a href="retrieval-pipeline.html#overview">Retrieval Pipeline</a>
+    <a href="generation.html#overview">Generation &amp; ReAct</a>
+    <a href="self-correcting-retrieval.html#overview">Self-Correcting Retrieval</a>
+    <a href="learning-pipeline.html#overview">Learning Pipeline</a>
+    <a href="benchmarks.html#overview">Benchmarks &amp; Eval</a>
+  </div>
+</section>
+
+<section id="concepts">
+  <h2 id="concepts-h">Key Concepts</h2>
+  <dl class="deflist">
+    <dt>HyDE retrieval-plan prompt</dt>
+    <dd>The <code>hyde_prompt</code> at <code class="fileref">agent.py:1547</code>, run by <code>retrieval_llm</code> (gpt-4o-mini), rewrites the user prompt into a JSON of four perspective-shifted <code>vector_queries</code> + a <code>keywords</code> string + a <code>search_mode</code> (<code>"standard"</code> | <code>"deep"</code>), used to fan out hybrid vector + keyword search. See <a href="retrieval-pipeline.html#concepts">Retrieval Pipeline</a>.</dd>
+
+    <dt>search_mode / dynamic threshold</dt>
+    <dd>The HyDE output classifies recall depth. <code>"deep"</code> lowers the vector similarity threshold to <code>0.28</code> (high recall); <code>"standard"</code> keeps <code>0.38</code> (high precision). The branch lives at <code class="fileref">agent.py:1744</code>.</dd>
+
+    <dt>Procedural tag-routing prompt</dt>
+    <dd>The <code>tag_prompt</code> at <code class="fileref">agent.py:1805</code> (gpt-4o-mini) takes the set of known rule tags and returns <code>{reasoning, tags[]}</code> selecting which behavioral rules to load. It is always forced to include the <code>"global"</code> tag. See <a href="memory-system.html#concepts">Procedural memory</a>.</dd>
+
+    <dt>Skill router prompt</dt>
+    <dd>The <code>router_prompt</code> at <code class="fileref">tools/tool_manager.py:82</code> (gpt-4o-mini) emits a bare comma-separated list of skill names or <code>"none"</code>, implementing progressive disclosure: the router sees only one-line skill descriptions, never the full skill docs. See <a href="tool-system.html#concepts">Tool System</a>.</dd>
+
+    <dt>system_instruction</dt>
+    <dd>The main generation system prompt at <code class="fileref">agent.py:2007</code> (gpt-4.1): identity/persona, the tool-use protocol, the REQUIRED_DATA skepticism protocol, and the JSON output contract <code>{agent_response, flags, hyde_queries}</code>. See <a href="generation.html#concepts">Generation</a>.</dd>
+
+    <dt>REQUIRED_DATA flag</dt>
+    <dd>A self-correction signal the generation model raises when retrieved context has gaps. It empties <code>agent_response</code> and supplies up to 3 short <code>hyde_queries</code> that trigger a second targeted retrieval + fallback regeneration. See <a href="self-correcting-retrieval.html#overview">Self-Correcting Retrieval</a>.</dd>
+
+    <dt>&lt;thinking&gt; evidence table</dt>
+    <dd>A mandatory 8-step chain-of-thought block prepended before the JSON in <code>final_user_prompt</code>: <code>target_nouns</code>, an ACCEPT/REJECT evidence table (hard cap 25 rows), timeline, anchor, calculation/ledger, final check, conclusion.</dd>
+
+    <dt>Override / fallback prompt</dt>
+    <dd>The <code>override_command</code> CRITICAL OVERRIDE at <code class="fileref">agent.py:2458</code> plus a near-duplicate grounding prompt (<code class="fileref">agent.py:2469</code>) used after REQUIRED_DATA. It FORBIDS re-raising REQUIRED_DATA and enforces strict entity isolation against eager matching.</dd>
+
+    <dt>Learning editors</dt>
+    <dd>Four background gpt-4.1 prompts that emit <code>{actions:[ADD/UPDATE/DELETE]}</code> JSON: <code>learn_vector_memory</code> (Semantic &amp; Episodic, <code class="fileref">agent.py:2668</code>), <code>learn_broad_episodic_memory</code> (recall capsules, <code class="fileref">agent.py:3026</code>), and <code>learn_procedural_memory</code> (behavioral rules, <code class="fileref">agent.py:3244</code>). See <a href="learning-pipeline.html#overview">Learning Pipeline</a>.</dd>
+
+    <dt>Binary judge prompt</dt>
+    <dd>The <code>binary_judge</code> at <code class="fileref">run_dataset_evals.py:177</code>, run by <code>judge_llm</code> (gpt-5, <code>reasoning_effort="medium"</code>), grades agent vs expected answer and must respond with exactly one token: <code>YES</code> or <code>NO</code>. See <a href="benchmarks.html#concepts">Benchmarks</a>.</dd>
+  </dl>
+</section>
+
+<section id="implementation">
+  <h2 id="implementation-h">Implementation Highlights</h2>
+
+  <p>The catalog has <strong>eight distinct prompt templates</strong> spread across three model tiers. The table below is the at-a-glance map; each row links to a subsection.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Prompt</th><th>Model</th><th>Location</th><th>Output shape</th></tr></thead>
+      <tbody>
+        <tr><td><a href="#hyde-plan">HyDE retrieval plan</a></td><td><span class="badge badge--model">gpt-4o-mini</span></td><td><code class="fileref">agent.py:1547</code></td><td>JSON: queries + keywords + mode</td></tr>
+        <tr><td><a href="#tag-routing">Procedural tag routing</a></td><td><span class="badge badge--model">gpt-4o-mini</span></td><td><code class="fileref">agent.py:1805</code></td><td>JSON: {reasoning, tags[]}</td></tr>
+        <tr><td><a href="#skill-router">Skill router</a></td><td><span class="badge badge--model">gpt-4o-mini</span></td><td><code class="fileref">tools/tool_manager.py:82</code></td><td>Bare comma list or "none"</td></tr>
+        <tr><td><a href="#generation">system_instruction + final_user_prompt</a></td><td><span class="badge badge--model">gpt-4.1</span></td><td><code class="fileref">agent.py:2007</code></td><td>&lt;thinking&gt; + JSON answer</td></tr>
+        <tr><td><a href="#fallback">Fallback override</a></td><td><span class="badge badge--model">gpt-4.1</span></td><td><code class="fileref">agent.py:2458</code></td><td>&lt;thinking&gt; + JSON (no re-flag)</td></tr>
+        <tr><td><a href="#learning">Learning editors (3 functions)</a></td><td><span class="badge badge--model">gpt-4.1</span></td><td><code class="fileref">agent.py:2668</code></td><td>JSON: {actions:[...]}</td></tr>
+        <tr><td><a href="#judge">Binary judge</a></td><td><span class="badge badge--model">gpt-5</span></td><td><code class="fileref">run_dataset_evals.py:177</code></td><td>One token: YES / NO</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 id="hyde-plan">HyDE plan: five query roles + dynamic search_mode in one JSON</h3>
+  <p><code>retrieval_llm</code> (gpt-4o-mini, <code>temperature=0</code>) is told it is an "AI Search Query Optimizer" and must emit four perspective-shifted <code>vector_queries</code> (comprehensive baseline, entity anchor, action target, literal noun/unit net) plus an exact-keywords string and a <code>search_mode</code>. Queries 1, 2, and 3 MUST literally begin with <code>"User"</code>/<code>"User's"</code> (Query 4, the literal noun/unit net, is explicitly exempt); the mode then sets the retrieval threshold downstream (<code>0.28</code> deep vs <code>0.38</code> standard).</p>
+  <pre><code class="language-json">You MUST return a valid JSON object matching this exact schema. Do not include markdown blocks, just the raw JSON:
+{
+    "vector_queries": ["Query 1", "Query 2", "Query 3", "Query 4"],
+    "keywords": "exact, proper, nouns",
+    "search_mode": "standard" // or "deep"
+}</code></pre>
+  <p class="caption">HyDE output contract &mdash; <code class="fileref">agent.py:1615</code></p>
+
+  <p><strong>Temporal guard against fabricated dates.</strong> Rule 4 injects the live system date and tells the model to resolve relative phrases ("last weekend") into absolute dates inside the queries &mdash; but a HOW-LONG-AGO QUERY GUARD overrides this. For "how long ago" style questions it must NOT compute or guess the event date in the query; it only searches the named entity, because the current date is the post-retrieval calculation anchor, not a guessed event date.</p>
+  <pre><code class="language-text">- HOW-LONG-AGO QUERY GUARD: If the user asks "how long ago", "how many weeks ago", "how many days ago", or similar, this rule overrides the relative-date calculation rule above. DO NOT invent or calculate the target event date inside the search query. Search for the named event/entity itself. The current date is only the calculation anchor after retrieval, not a guessed event date.</code></pre>
+  <p class="caption">Distinctive HyDE anti-fabrication rule &mdash; <code class="fileref">agent.py:1595</code>. See <a href="temporal-reasoning.html#overview">Temporal Reasoning</a>.</p>
+
+  <h3 id="tag-routing">Procedural tag routing: always include "global"</h3>
+  <p>Given the user prompt, recent context, and the de-duplicated set of <code>known_tags</code> from all rules, the <code>tag_prompt</code> returns a reasoning string plus a <code>tags</code> array. Chain-of-thought requirement #3 mandates the <code>"global"</code> tag (universal personality traits), and the Python matcher then unions in any rule tagged <code>"global"</code> regardless of the LLM's choice (<code class="fileref">agent.py:1859</code>). On parse failure it falls back to the 8 most recent rules (<code class="fileref">agent.py:1869</code>).</p>
+  <pre><code class="language-text">CHAIN OF THOUGHT REQUIREMENTS:
+1. Analyze the user's intent. Is it a greeting? A coding request? A technical architecture question?
+2. Select tags that apply to this intent.
+3. ALWAYS include the "global" tag, as it contains universal personality traits.
+
+You MUST respond EXACTLY with a valid JSON object matching this schema:
+{
+    "reasoning": "Briefly explain what the user wants and why you selected these tags.",
+    "tags": ["global", "tag1", "tag2"]
+}</code></pre>
+  <p class="caption">Tag-routing CoT + contract &mdash; <code class="fileref">agent.py:1814</code></p>
+
+  <h3 id="skill-router">Skill router: a bare string, not JSON</h3>
+  <p>Unlike every other prompt in this catalog, the router must return ONLY a comma-separated list of skill names (or <code>"none"</code>) with no JSON and no explanation. The result is parsed by lowercasing, stripping periods, and splitting on commas (<code class="fileref">tools/tool_manager.py:109</code>). It deliberately sees only one-line skill descriptions (progressive disclosure).</p>
+  <pre><code class="language-text">INSTRUCTIONS:
+1. Use the Recent conversation and Retrieved Memory to understand the implicit context of the user's message ...
+2. If the user's request requires actions from MULTIPLE skills ..., return a comma-separated list ... (e.g., "email, calendar").
+3. If it only requires one skill, return just that skill name.
+4. Return "none" if no skill applies ... When in doubt, return "none".
+5. Return ONLY the list of skill names. No punctuation other than commas. No explanation.</code></pre>
+  <p class="caption">Skill router instructions &mdash; <code class="fileref">tools/tool_manager.py:96</code>. See <a href="tool-system.html#implementation">Tool System</a>.</p>
+
+  <h3 id="generation">Generation: REQUIRED_DATA skepticism + a mandatory evidence table</h3>
+  <p>The <code>system_instruction</code> (<code class="fileref">agent.py:2007</code>) orders gpt-4.1 to stay skeptical of its own retrieved context and raise REQUIRED_DATA on specific gap types: entity hijacking (numbers for the wrong target), broad-vs-specific gaps, recommendation blindspots, unresolved pronoun references, and ambiguous cross-contamination between multiple same-type storylines. When triggered it leaves <code>agent_response</code> empty, adds <code>REQUIRED_DATA</code> to <code>flags</code>, and supplies exactly 3 keyword queries (max 2-3 words each).</p>
+  <pre><code class="language-text">- Ambiguous References &amp; Cross-Contamination (CRITICAL): The user asks about a generic location, event, or item (e.g., "the airport", "the hotel", "the wedding") and your retrieved context contains MULTIPLE distinct entities of that type (e.g., a trip to Mumbai AND a trip to Tokyo). You are FORBIDDEN from mixing facts, prices, or timelines between different storylines to force an answer. You must trigger REQUIRED_DATA to clarify which specific entity they mean.</code></pre>
+  <p class="caption">system_instruction gap trigger &mdash; <code class="fileref">agent.py:2023</code></p>
+
+  <p>The accompanying <code>final_user_prompt</code> (<code class="fileref">agent.py:2114</code>) forces an 8-step reasoning scaffold before any JSON: extract <code>target_nouns</code>, build an ACCEPT/REJECT evidence table (columns Evidence | Date | Memory type | Relation match | Category match | Temporal role | Decision | Reason) with a HARD limit of 25 rows, then timeline, anchor, calculation, final check, and conclusion. Memory type is constrained to a 7-value enum and temporal role to a 5-value enum, making the model classify each memory (e.g. PLAN vs STATE_UPDATE) before answering.</p>
+  <pre><code class="language-text">Memory type must be one of: OBSERVED_STATE, REPORTED_STATE, EVENT, PLAN, INTENTION, PREFERENCE, STATE_UPDATE.
+Temporal role must be one of: CURRENT_CANDIDATE, HISTORICAL_STATE, POSSIBLE_UPDATE, CONFLICTING_STATE, IRRELEVANT.
+Decision must be ACCEPT or REJECT.</code></pre>
+  <p class="caption">Evidence-table enums in final_user_prompt &mdash; <code class="fileref">agent.py:2187</code></p>
+
+  <p><strong>Quantitative grounding</strong> is not a separate header but a set of grounding-rule bullets. For any monetary/count/duration/total question the model must build a complete ledger of every ACCEPT row (date, target, value) and sum/count EVERY unique in-scope row &mdash; not just the most recent or salient one &mdash; after deduplicating repeated mentions of the same real-world event.</p>
+  <pre><code class="language-text">- For monetary, count, duration, or total aggregation questions, build a complete ledger of every ACCEPT row with its date, target, and numeric value before calculating. Do not answer from only the most recent or most salient row. Sum/count every unique ACCEPT row in scope, including older rows within the requested window.</code></pre>
+  <p class="caption">Aggregation ledger rule &mdash; <code class="fileref">agent.py:2140</code>. See <a href="quantitative-reasoning.html#overview">Quantitative Reasoning</a>.</p>
+
+  <h3 id="fallback">Fallback override: forbidden to re-flag, strict entity isolation</h3>
+  <p>After a REQUIRED_DATA round, <code>agent.py</code> re-runs <code>gen_llm</code> against the expanded context with a CRITICAL OVERRIDE command stating it is in FALLBACK mode and is FORBIDDEN from using REQUIRED_DATA again. The override bans "eager matching" (applying data from a generic/unnamed entity onto a specific named target) and, if the exact target is still missing, requires the model to explicitly say the info is insufficient rather than guess. The accompanying <code>new_user_prompt</code> is a near-clone of the normal grounding rules with the REQUIRED_DATA escape hatches removed.</p>
+  <pre><code class="language-text">CRITICAL OVERRIDE: You are currently in FALLBACK mode. You have been provided with the expanded database search you requested. You are FORBIDDEN from using the "REQUIRED_DATA" flag again.
+...
+- EAGER MATCHING BAN: You are STRICTLY FORBIDDEN from taking data (dates, numbers, facts) attached to a generic, unnamed, or broadly described entity and applying it to a highly specific Proper Noun or named entity. Even if contextual clues strongly suggest they might be the same thing, you cannot merge them to force an answer.</code></pre>
+  <p class="caption">Fallback override_command &mdash; <code class="fileref">agent.py:2459</code>. See <a href="self-correcting-retrieval.html#implementation">Self-Correcting Retrieval</a>.</p>
+
+  <h3 id="learning">Learning editors: ADD/UPDATE/DELETE JSON with date &amp; numeric fidelity</h3>
+  <p><code>learn_vector_memory</code> parameterizes one template for both Semantic and Episodic memory, swapping <code>definition</code>/<code>instruction_extension</code>/<code>example</code> by <code>memory_type</code> (Semantic branch at <code class="fileref">agent.py:2679</code> vs Episodic at <code class="fileref">agent.py:2704</code>). It enforces atomicity, type isolation, entity preservation, relative-date resolution against the injected <code>current_time</code>, and numeric-precision consolidation (exact &gt; qualified &gt; range &gt; vague). <code>learn_broad_episodic_memory</code> captures up to 6 high-fidelity recall capsules; <code>learn_procedural_memory</code> extracts only behavioral/formatting rules with tags and a <code>target_entity</code> (default <code>"global"</code>).</p>
+  <pre><code class="language-text">OUTPUT FORMAT:
+You must return a raw JSON object with an "actions" array. Return exactly `{"actions": []}` if no changes are needed.
+{
+    "actions": [
+        { "action": "ADD", "content": "Fact or Event 1" },
+        { "action": "ADD", "content": "Fact or Event 2" },
+        { "action": "UPDATE", "id": "uuid", "content": "Updated Fact preserving old names" },
+        { "action": "DELETE", "id": "uuid" }
+    ]
+}</code></pre>
+  <p class="caption">Shared learning-editor action contract &mdash; <code class="fileref">agent.py:2937</code>. See <a href="learning-pipeline.html#implementation">Learning Pipeline</a>.</p>
+
+  <h3 id="judge">Binary judge: one-token verdict with memory-fact priority</h3>
+  <p>The judge (gpt-5, <code>reasoning_effort="medium"</code>, <code>temperature=0</code>) grades semantic equivalence under 12 numbered rules. The headline rule is MEMORY FACT PRIORITY: helpful or generic answers score NO unless the underlying memory fact is correctly recalled; contradictions always override partial matches; abstention answers count YES when the expected answer says the info doesn't exist. Output must be exactly YES or NO, with a <code>\b(YES|NO)\b</code> regex fallback defaulting to NO.</p>
+  <pre><code class="language-text">Respond with exactly one token:
+YES
+or
+NO</code></pre>
+  <p class="caption">binary_judge output contract &mdash; <code class="fileref">run_dataset_evals.py:273</code>. See <a href="benchmarks.html#implementation">Benchmarks</a>.</p>
+</section>
+
+<section id="deep">
+  <h2 id="deep-h">Deep Dive &amp; Edge Cases</h2>
+
+  <details>
+    <summary>The "three" learning prompts are really four behaviors in three functions</summary>
+    <p>The atomic learning template lives in ONE function, <code>learn_vector_memory</code> (<code class="fileref">agent.py:2668</code>), which serves BOTH Semantic and Episodic via the <code>memory_type</code> parameter. The <code>definition</code>/<code>instruction_extension</code>/<code>example</code> blocks branch at <code class="fileref">agent.py:2679</code> (Semantic) vs <code class="fileref">agent.py:2704</code> (Episodic) before being interpolated into the shared <code>learning_prompt</code> at <code class="fileref">agent.py:2776</code>. The other learning prompts are <code>learn_broad_episodic_memory</code> (<code class="fileref">agent.py:3026</code>, prompt body at <code class="fileref">agent.py:3078</code>) and <code>learn_procedural_memory</code> (<code class="fileref">agent.py:3244</code>, prompt body at <code class="fileref">agent.py:3261</code>). So the catalog has four learning behaviors across three functions and templates.</p>
+  </details>
+
+  <details>
+    <summary>Generation prompt and fallback prompt are near-identical twins</summary>
+    <p>The normal <code>final_user_prompt</code> (<code class="fileref">agent.py:2114</code>) and the fallback <code>new_user_prompt</code> (<code class="fileref">agent.py:2469</code>) share almost the entire grounding-rules / MEMORY STATE RESOLUTION / TEMPORAL ANCHOR / <code>&lt;thinking&gt;</code> scaffold verbatim. The key diffs:</p>
+    <ul>
+      <li>The fallback drops the REQUIRED_DATA escape hatch &mdash; the CONFLICT and REQUIRED_DATA rules instead say "say the information is not enough" (<code class="fileref">agent.py:2511</code>, <code class="fileref">agent.py:2518</code>).</li>
+      <li>It prepends the <code>override_command</code> (<code class="fileref">agent.py:2472</code>).</li>
+      <li>It labels the context "expanded retrieved context" rather than the standard block headers.</li>
+    </ul>
+    <p>Because the bodies are duplicated, editing one without the other will silently desync them.</p>
+  </details>
+
+  <details>
+    <summary>How REQUIRED_DATA chains into a second retrieval</summary>
+    <p>When <code>flags</code> contains <code>REQUIRED_DATA</code>, the agent merges the model's 3 <code>hyde_queries</code> with any queries extracted from the <code>&lt;thinking&gt;</code> block (<code class="fileref">agent.py:2411</code>) and re-runs vector + keyword search at a <em>hardcoded</em> deep threshold of <code>0.28</code> (<code class="fileref">agent.py:2420</code>), regardless of the original <code>search_mode</code>. The new results are de-duplicated together with the prior context (<code class="fileref">agent.py:2436</code>) before the fallback prompt regenerates the answer. See <a href="self-correcting-retrieval.html#deep">Self-Correcting Retrieval deep dive</a>.</p>
+  </details>
+
+  <details>
+    <summary>Generation can be skipped entirely &mdash; no LLM call</summary>
+    <p>If <code>is_memory_ingestion_prompt()</code> matches (a "review and remember this history" wrapper), the <code>system_instruction</code> and <code>final_user_prompt</code> are still built, but generation is short-circuited to a canned <code>AIMessage</code> of <code>MEMORY_INGESTION_ACK</code> (<code>"Yes, I have reviewed and remembered everything."</code>) at <code class="fileref">agent.py:2264</code>. Only the learning editors then run, operating on the unwrapped payload.</p>
+  </details>
+
+  <details>
+    <summary>Why gpt-5 only for the judge, never for production answers</summary>
+    <p>The judge runs offline in benchmarks, so cost-per-call matters less and grading accuracy matters more; gpt-5 with <code>reasoning_effort="medium"</code> maximizes correctness. Production generation uses gpt-4.1 to bound latency and cost. The README cost table confirms the gpt-4o-mini / gpt-4.1 / gpt-5 split (<code class="fileref">README.md:551</code>).</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Stage</th><th>Model</th><th>Why this tier</th></tr></thead>
+        <tbody>
+          <tr><td>HyDE / tag / skill routing</td><td><span class="badge badge--model">gpt-4o-mini</span></td><td>Tiny structured output (small JSON or one word); fast + cheap suffices</td></tr>
+          <tr><td>Generation + learning</td><td><span class="badge badge--model">gpt-4.1</span></td><td>Answer grounding and memory editing demand the stronger model</td></tr>
+          <tr><td>Offline judge</td><td><span class="badge badge--model">gpt-5</span></td><td>Runs in benchmarks only; accuracy &gt; per-call cost</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </details>
+</section>
+
+<section id="gotchas">
+  <h2 id="gotchas-h">Insights &amp; Gotchas</h2>
+
+  <div class="callout callout--gotcha">
+    <p class="callout__title">There is no dedicated "quantitative reasoning" section in any prompt</p>
+    <p>Don't go looking for a QUANTITATIVE header in <code>system_instruction</code> &mdash; there isn't one. Quantitative behavior is spread across grounding-rule bullets: the ledger rule at <code class="fileref">agent.py:2140</code>, calculation step 6 of the <code>&lt;thinking&gt;</code> CoT (<code class="fileref">agent.py:2196</code>), and QUANTITATIVE FIDELITY rule #8 at <code class="fileref">agent.py:2905</code> inside the learning prompt. Document and edit it as rules, not a block.</p>
+  </div>
+
+  <div class="callout callout--insight">
+    <p class="callout__title">search_mode is the only knob the HyDE LLM controls that changes recall</p>
+    <p>The model's <code>"deep"</code>/<code>"standard"</code> classification directly sets <code>current_threshold = 0.28 if search_mode == "deep" else 0.38</code> (<code class="fileref">agent.py:1744</code>), and <code>"deep"</code> is mandated for aggregations, temporal spans, broad categories, and advisory/exploratory prompts. The REQUIRED_DATA fallback retrieval ignores this entirely and hardcodes the deep threshold <code>0.28</code> (<code class="fileref">agent.py:2420</code>).</p>
+  </div>
+
+  <div class="callout callout--design">
+    <p class="callout__title">The generation and fallback prompts are duplicated grounding rules</p>
+    <p>Roughly the entire grounding / MEMORY STATE RESOLUTION / TEMPORAL ANCHOR / <code>&lt;thinking&gt;</code> scaffold is copy-pasted between <code class="fileref">agent.py:2114</code> and <code class="fileref">agent.py:2469</code>. The fallback only swaps the REQUIRED_DATA escape hatches for "say the information is not enough" and prepends the override. Treat them as a pair: change one, change the other.</p>
+  </div>
+
+  <div class="callout callout--surprise">
+    <p class="callout__title">The skill router returns a bare string, not JSON</p>
+    <p>Every other prompt in this catalog emits JSON or a single fixed token. The router (<code class="fileref">tools/tool_manager.py:101</code>) is the exception: ONLY a comma-separated list of skill names, parsed by splitting on commas after lowercasing and stripping periods. It never sees full <code>skill.md</code> docs &mdash; only one-line descriptions (progressive disclosure).</p>
+  </div>
+
+  <div class="callout callout--note">
+    <p class="callout__title">Procedural tag routing is double-forced to include "global"</p>
+    <p>CoT requirement #3 of <code>tag_prompt</code> tells the LLM to always include the <code>"global"</code> tag, and the Python matcher <em>also</em> unions in any rule tagged <code>"global"</code> regardless of the LLM's choice (<code class="fileref">agent.py:1859</code>). On parse failure it falls back to the 8 most recent rules (<code class="fileref">agent.py:1869</code>).</p>
+  </div>
+
+  <div class="callout callout--warning">
+    <p class="callout__title">Memory-ingestion prompts skip generation but still learn</p>
+    <p>A "review and remember this history" wrapper matched by <code>is_memory_ingestion_prompt()</code> short-circuits generation to a canned acknowledgement (<code class="fileref">agent.py:2264</code>); no generation LLM call happens. The learning editors still run, operating on the unwrapped conversation payload. Token/latency metrics for these turns therefore look anomalously low.</p>
+  </div>
+</section>
+
+<section id="related">
+  <h2 id="related-h">Related</h2>
+  <div class="relbox">
+    <div>
+      <h4>Uses</h4>
+      <ul>
+        <li><a href="retrieval-pipeline.html#overview">Retrieval Pipeline</a> &mdash; consumes the HyDE plan + search_mode</li>
+        <li><a href="tool-system.html#concepts">Tool System &amp; Skills</a> &mdash; the skill router prompt</li>
+        <li><a href="vector-store.html#overview">Vector Store</a> &mdash; the search backend driven by these queries</li>
+      </ul>
+    </div>
+    <div>
+      <h4>Used by</h4>
+      <ul>
+        <li><a href="generation.html#overview">Generation &amp; ReAct</a> &mdash; runs system_instruction + final_user_prompt</li>
+        <li><a href="self-correcting-retrieval.html#overview">Self-Correcting Retrieval</a> &mdash; the REQUIRED_DATA + fallback loop</li>
+        <li><a href="learning-pipeline.html#overview">Learning Pipeline</a> &mdash; runs the ADD/UPDATE/DELETE editors</li>
+        <li><a href="benchmarks.html#overview">Benchmarks &amp; Eval</a> &mdash; runs the binary judge prompt</li>
+      </ul>
+    </div>
+    <div>
+      <h4>See also</h4>
+      <ul>
+        <li><a href="temporal-reasoning.html#overview">Temporal Reasoning</a> &mdash; the anchor + how-long-ago rules</li>
+        <li><a href="quantitative-reasoning.html#overview">Quantitative Reasoning</a> &mdash; the ledger / aggregation rules</li>
+        <li><a href="data-flow.html#overview">Request Lifecycle</a> &mdash; where each prompt fires in one trace</li>
+        <li><a href="surprises.html#overview">Surprises &amp; Gotchas</a> &mdash; more non-obvious prompt decisions</li>
+      </ul>
+    </div>
+  </div>
+</section>
+    </main>
+    <nav id="toc"></nav>
+  </div></div>
+  <footer class="page-footer"></footer>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

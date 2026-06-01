@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Evolution · Quarq Agent Wiki</title>
+<meta name="description" content="Quarq Agent grew across four files: agent_v1.py (516 lines, v0.1.0) stored memory as plain `.txt` files filtered by an LLM with no embeddings at all; ">
+<meta name="generator" content="quarq-wiki">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"TechArticle","headline":"Agent Evolution - Quarq Agent","description":"Quarq Agent grew across four files: agent_v1.py (516 lines, v0.1.0) stored memory as plain `.txt` files filtered by an LLM with no embeddings at all; ","about":"Quarq Agent codebase","isPartOf":{"@type":"WebSite","name":"Quarq Agent Wiki"},"keywords":"Three-tier memory, VectorMemoryManager, HyDE query expansion, REQUIRED_DATA self-correction, Structured artifact extraction, Dynamic recall depth, Hybrid retrieval, Background memory consolidation"}
+</script>
+</head>
+<body data-page="evolution">
+<div class="scrim"></div>
+<aside id="sidebar"></aside>
+<div class="page">
+  <header id="topbar">
+    <button id="menu-toggle" aria-label="Toggle navigation">&#9776;</button>
+    <nav id="breadcrumb"></nav>
+    <div id="search-box">
+      <input id="search-input" type="search" placeholder="Search the wiki...  (press /)" autocomplete="off" spellcheck="false">
+      <div id="search-results"></div>
+    </div>
+    <button id="theme-toggle" aria-label="Toggle theme">&#9728;&#65039;</button>
+  </header>
+  <div class="content"><div class="content-grid">
+    <main class="content-inner">
+<div class="page-title-wrap">
+  <div class="eyebrow">Meta</div>
+  <h1>Agent Evolution</h1>
+  <p class="lead">From flat <code>.txt</code> files filtered by an LLM to a 3,566-line memory-first cognitive system with local FAISS, four-query HyDE planning, structured artifact extraction, and self-correcting REQUIRED_DATA re-retrieval &mdash; all on a stubbornly 3-node LangGraph.</p>
+  <div class="tag-row">
+    <span class="badge badge--type">agent.py: 3566 lines</span>
+    <span class="badge badge--concept">FAISS IndexFlatIP</span>
+    <span class="badge badge--concept">REQUIRED_DATA self-correction</span>
+    <span class="badge badge--model">gpt-4.1 / gpt-4o-mini</span>
+    <span class="badge badge--model">google/gemini-3-flash-preview</span>
+    <span class="badge badge--type">3-node LangGraph (stable)</span>
+  </div>
+</div>
+
+<section id="overview">
+  <h2 id="overview-h">Overview</h2>
+  <div class="summary">
+    <p>Quarq Agent grew across four files kept side by side in the repo. <code class="fileref">agent_v1.py</code> (516 lines, v0.1.0) stored memory as plain <code>.txt</code> files filtered by an LLM &mdash; no embeddings at all. <code class="fileref">agent_v2.py</code> (1054, v0.2.0) introduced Supabase pgvector via <code>VectorMemoryManager</code> plus tool routing. <code class="fileref">agent_v3.py</code> (1808, v0.3.0) added four-query HyDE planning and network-retry resilience while staying on Supabase. <code class="fileref">agent.py</code> (3566, v0.4.0) is the OSS release candidate: it migrates to local FAISS <code>IndexFlatIP</code>, switches from OpenRouter/Gemini to OpenAI <span class="badge badge--model">gpt-4.1</span>/<span class="badge badge--model">gpt-4o-mini</span>, adds a deterministic structured-artifact extraction module, hybrid vector+keyword retrieval with a deep/standard threshold switch, and the REQUIRED_DATA self-correcting fallback loop.</p>
+  </div>
+  <p>The most striking fact about the arc: the <a href="architecture.html#overview">LangGraph</a> node set stayed nearly constant. From v2 onward the graph is three nodes &mdash; <code>retrieve_memories &rarr; route_tools &rarr; generate_response</code> &mdash; and almost all complexity grew <em>inside</em> the nodes and the prompts. The generation prompt alone ballooned from roughly 73 lines in v1 to about 713 in <code>agent.py</code>.</p>
+  <pre class="mermaid">flowchart LR
+  V1["agent_v1.py
+v0.1.0 / 516L"] --&gt;|evolves| V2["agent_v2.py
+v0.2.0 / 1054L"]
+  V2 --&gt;|evolves| V3["agent_v3.py
+v0.3.0 / 1808L"]
+  V3 --&gt;|evolves| AP["agent.py
+v0.4.0 / 3566L"]
+  V1 -.->|.txt files| M1["LLM line-filter"]
+  V2 -.->|pgvector| M2["Supabase"]
+  V3 -.->|pgvector| M2
+  AP -.->|migrates| M3["local FAISS
+IndexFlatIP"]</pre>
+  <div class="stat-grid">
+    <div class="stat"><div class="stat__num">4</div><div class="stat__label">tracked versions in repo</div></div>
+    <div class="stat"><div class="stat__num">516 &rarr; 3566</div><div class="stat__label">lines (v1 &rarr; v0.4.0)</div></div>
+    <div class="stat"><div class="stat__num">3</div><div class="stat__label">graph nodes (v2+, unchanged)</div></div>
+    <div class="stat"><div class="stat__num">~73 &rarr; ~713</div><div class="stat__label">generation prompt lines</div></div>
+  </div>
+</section>
+
+<section id="concepts">
+  <h2 id="concepts-h">Key Concepts</h2>
+  <dl class="deflist">
+    <dt>Three-tier memory</dt>
+    <dd>Semantic (durable user facts), Episodic (events/experiences), and Procedural (behavioral rules). Present from v1 as folder names, then formalized as separate <code>VectorMemoryManager('Semantic'/'Episodic')</code> instances plus a rules store from v2 onward. See the <a href="memory-system.html#overview">Memory System</a>.</dd>
+    <dt>VectorMemoryManager</dt>
+    <dd>The storage abstraction introduced at <code class="fileref">agent_v2.py:205</code>. In v2/v3 it wraps the Supabase pgvector RPC <code>match_memories</code>; at <code class="fileref">agent.py:961</code> it is rewritten to use a local FAISS <code>IndexFlatIP</code> plus JSON files under <code>local_memory/&lt;AGENT_ID&gt;/</code>. Owned by the <a href="vector-store.html#overview">Vector Store</a> page.</dd>
+    <dt>HyDE query expansion</dt>
+    <dd>Hypothetical-Document-Embeddings-style planning: instead of embedding the raw prompt, an LLM rewrites it into <em>exactly four</em> distinct retrieval probes (baseline, entity, action, literal noun-net). Added at <code class="fileref">agent_v3.py:589</code>; absent in v1/v2. Detailed on the <a href="retrieval-pipeline.html#concepts">Retrieval Pipeline</a>.</dd>
+    <dt>REQUIRED_DATA self-correction</dt>
+    <dd>An <code>agent.py</code>-only protocol where the generation LLM, on detecting context gaps, leaves <code>agent_response</code> empty, emits a <code>REQUIRED_DATA</code> flag plus three <code>hyde_queries</code>, triggering a second targeted FAISS search and a forced FALLBACK pass that is forbidden from re-flagging. See <a href="self-correcting-retrieval.html#overview">Self-Correcting Retrieval</a>.</dd>
+    <dt>Structured artifact extraction</dt>
+    <dd>A deterministic (regex/heuristic, non-LLM) module in <code>agent.py</code> that mines markdown tables, lists, explicit artifact blocks, numbered facts, and ordered sequences into row-level Episodic memories, capped at <code>MAX_STRUCTURED_ARTIFACT_MEMORIES = 60</code>. See <a href="structured-artifacts.html#overview">Structured Artifacts</a>.</dd>
+    <dt>Dynamic recall depth</dt>
+    <dd><code>agent.py</code>'s HyDE planner emits a <code>search_mode</code> of <code>standard</code> or <code>deep</code>; deep lowers the FAISS similarity threshold from <code>0.38</code> to <code>0.28</code> (<code class="fileref">agent.py:1744</code>) to widen recall for hard multi-hop queries.</dd>
+    <dt>Hybrid retrieval</dt>
+    <dd><code>agent.py</code> adds <code>keyword_search</code> (<code class="fileref">agent.py:1251</code>) running concurrently with vector search, so exact nouns/numbers match even when embeddings drift &mdash; a capability absent in v1&ndash;v3.</dd>
+    <dt>Background memory consolidation</dt>
+    <dd><code>learn_vector_memory</code> acts as a "Cognitive Memory Editor" issuing ADD/UPDATE/DELETE commands rather than blind appends (v1 simply appended timestamped lines). Guarded by <code>LEARNING_SEMAPHORE</code> and tracked in <code>PENDING_LEARNING_TASKS</code> for benchmark sync. See the <a href="learning-pipeline.html#overview">Learning Pipeline</a>.</dd>
+    <dt>Node-stable, prompt-heavy growth</dt>
+    <dd>The graph stayed at three nodes across v2/v3/agent.py; v1 had <code>retrieve/generate/update</code> with conditional routing. Almost all line-count growth lives inside node bodies and prompt strings, not graph topology.</dd>
+  </dl>
+</section>
+
+<section id="implementation">
+  <h2 id="implementation-h">Implementation Highlights</h2>
+
+  <h3 id="version-matrix">Version matrix</h3>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>File</th><th>Version</th><th>Lines</th><th>Memory store</th><th>Retrieval</th><th>Models / provider</th></tr></thead>
+      <tbody>
+        <tr><td><code>agent_v1.py</code></td><td>v0.1.0</td><td>516</td><td>flat <code>.txt</code> files</td><td>LLM line-filter (O(n) scan)</td><td>Gemini via OpenRouter</td></tr>
+        <tr><td><code>agent_v2.py</code></td><td>v0.2.0</td><td>1054</td><td>Supabase pgvector</td><td>single concatenated query</td><td>Gemini via OpenRouter</td></tr>
+        <tr><td><code>agent_v3.py</code></td><td>v0.3.0</td><td>1808</td><td>Supabase pgvector</td><td>4-query HyDE</td><td>Gemini via OpenRouter</td></tr>
+        <tr><td><code>agent.py</code></td><td>v0.4.0</td><td>3566</td><td>local FAISS + JSON</td><td>HyDE + keyword hybrid, dynamic depth, REQUIRED_DATA</td><td>OpenAI gpt-4.1 / gpt-4o-mini</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 id="v1-baseline">v1 baseline: no vectors at all, just LLM-filtered text files</h3>
+  <p><code>agent_v1.py</code> has zero embedding/FAISS/Supabase usage. <code>retrieve_memories_node</code> reads every line from the <code>semantic_memory</code>/<code>episodic_memory</code>/<code>procedural_memory</code> folders and asks the LLM to return only relevant lines; learning appends timestamped lines to <code>index_01.txt</code>. This is the conceptual seed of three-tier memory but with full-context scans and no similarity search.</p>
+  <pre><code class="language-python">async def extract_relevant_memory(
+    memory_type: str, folder_path: str, prompt: str, history_text: str
+) -&gt; tuple[str, dict]:
+    """Reads all files in a memory folder and uses AI to extract relevant rows."""</code></pre>
+  <p class="caption"><code class="fileref">agent_v1.py:95</code> &mdash; v1 retrieval is an LLM line-filter over raw <code>.txt</code> files.</p>
+
+  <h3 id="v2-pgvector">v2 introduces Supabase pgvector via VectorMemoryManager</h3>
+  <p><code class="fileref">agent_v2.py:205</code> wraps embeddings (<code>text-embedding-3-small</code>) and the Supabase RPC <code>match_memories</code> with a <code>0.95</code> dedup threshold on insert and a <code>0.30</code> relevance floor on search. RPCs run via <code>asyncio.to_thread</code> to avoid blocking the FastAPI loop. Retrieval still uses a single concatenated history+prompt query &mdash; no HyDE yet.</p>
+  <pre><code class="language-python">duplicate_check = await asyncio.to_thread(
+    supabase.rpc("match_memories", {
+        "query_embedding": vector,
+        "match_threshold": 0.95, # 95% similarity means it's basically the same fact
+        "match_count": 1,
+        "p_agent_id": AGENT_ID,
+        "p_memory_type": self.memory_type
+    }).execute
+)</code></pre>
+  <p class="caption"><code class="fileref">agent_v2.py:222</code> &mdash; v2 stores/searches via Supabase pgvector RPC.</p>
+
+  <h3 id="v3-hyde">v3 adds four-query HyDE planning</h3>
+  <p><code class="fileref">agent_v3.py:589</code> introduces the HyDE prompt that generates exactly four probes (Comprehensive Baseline, Entity/Relational Anchor, Action/Relational Target, Literal Unit &amp; Noun Net) with strict 1st&rarr;3rd person conversion and conditional absolute-date resolution. <code>hyde_queries</code> is added to <code>AgentState</code> at <code class="fileref">agent_v3.py:553</code>. Storage is still Supabase pgvector. v3 also added a <code>network_retry</code> decorator (<code class="fileref">agent_v3.py:97</code>) for resilience.</p>
+  <pre><code class="language-python">hyde_queries: list[str]         # 🛠️ NEW: Pass queries to the next node</code></pre>
+  <p class="caption"><code class="fileref">agent_v3.py:553</code> &mdash; HyDE queries enter the graph state in v3.</p>
+
+  <h3 id="agentpy-faiss">agent.py migrates to local FAISS IndexFlatIP</h3>
+  <p><code class="fileref">agent.py:961</code> rewrites <code>VectorMemoryManager</code> to be Supabase-free: normalized 1536-dim OpenAI <code>text-embedding-3-large</code> vectors in a FAISS <code>IndexFlatIP</code> (cosine via inner product on L2-normalized vectors) persisted to <code>index.faiss</code> + <code>memories.json</code> under <code>local_memory/&lt;AGENT_ID&gt;/</code>. An <code>asyncio.Lock</code> serializes mutations, and the index is rebuilt and saved if it desyncs from the JSON store.</p>
+  <pre><code class="language-python">def _vector_from_embedding(self, embedding: list[float]) -&gt; np.ndarray:
+    vector = np.array([embedding], dtype="float32")
+    faiss.normalize_L2(vector)
+    return vector
+
+def _new_index(self):
+    return faiss.IndexFlatIP(self.dim)</code></pre>
+  <p class="caption"><code class="fileref">agent.py:999</code> &mdash; local FAISS with normalized cosine-style similarity.</p>
+
+  <h3 id="required-data">REQUIRED_DATA self-correcting fallback loop</h3>
+  <p>In <code>agent.py</code>'s <code>generate_response_node</code>, pass-1 output is parsed for a <code>REQUIRED_DATA</code> flag and <code>hyde_queries</code>. If present, it runs a second targeted FAISS search (<code>top_k=20</code>, <code>threshold=0.28</code>), merges with prior context by <code>[ID:]</code> dedup, and re-prompts in FALLBACK mode where re-flagging <code>REQUIRED_DATA</code> is forbidden &mdash; forcing either an answer or an explicit "not enough information" admission. The protocol prompt lives at <code class="fileref">agent.py:2017</code>.</p>
+  <pre><code class="language-python">if "REQUIRED_DATA" in flags and dynamic_queries:
+    print(f"🔄 [Self-Correction] Agent requested specific data. Queries: {dynamic_queries}")
+
+    # Run targeted search using the LLM's exact keyword pairs
+    fb_sem_tasks = [semantic_db.search(sq, top_k=20, threshold=0.28) for sq in dynamic_queries]
+    fb_epi_tasks = [episodic_db.search(sq, top_k=20, threshold=0.28) for sq in dynamic_queries]</code></pre>
+  <p class="caption"><code class="fileref">agent.py:2416</code> &mdash; gap detection triggers a second retrieval pass.</p>
+
+  <h3 id="structured-extraction">Deterministic structured-artifact extraction module</h3>
+  <p><code class="fileref">agent.py:787</code> dispatches five regex/heuristic extractors (markdown table rows, explicit artifact blocks, named list items, factual numbered items, ordered sequences) to turn LLM-generated tables/lists/budgets into row-level Episodic memories, deduped and capped at 60. This entire module exists only in <code>agent.py</code>.</p>
+  <pre><code class="language-python">def extract_structured_artifact_memories(
+    text: str,
+    current_time: str,
+    artifact_context: str,
+) -&gt; list[str]:
+    memories = []
+    memories.extend(extract_markdown_table_row_memories(text, current_time))
+    ...
+    return _dedupe_keep_order(memories)[:MAX_STRUCTURED_ARTIFACT_MEMORIES]</code></pre>
+  <p class="caption"><code class="fileref">agent.py:787</code> &mdash; five deterministic extractors feed row-level Episodic memories.</p>
+
+  <h3 id="hybrid-depth">Hybrid vector + keyword retrieval with dynamic depth</h3>
+  <p><code>agent.py</code> runs four HyDE vector probes <em>and</em> a <code>keyword_search</code> concurrently, and the planner-emitted <code>search_mode</code> toggles the FAISS threshold (<code>deep=0.28</code> vs <code>standard=0.38</code>). This belt-and-suspenders recall (semantics + exact nouns/numbers + adaptive depth) is the maturity step over v3's pure 4-query vector search.</p>
+  <pre><code class="language-python">current_threshold = 0.28 if search_mode == "deep" else 0.38
+...
+semantic_tasks = [semantic_db.search(sq, top_k=20, threshold=current_threshold) for sq in search_queries]
+episodic_tasks = [episodic_db.search(sq, top_k=20, threshold=current_threshold) for sq in search_queries]</code></pre>
+  <p class="caption"><code class="fileref">agent.py:1744</code> &mdash; adaptive threshold plus parallel keyword channel.</p>
+
+  <h3 id="model-pivot">Provider and model pivot: OpenRouter/Gemini &rarr; OpenAI</h3>
+  <p>v1&ndash;v3 route all calls through OpenRouter to <span class="badge badge--model">google/gemini-3-flash-preview</span> (v2 also tried <code>google/gemini-3.1-pro-preview</code> for generation). <code>agent.py</code> drops OpenRouter/Supabase entirely and splits into three OpenAI models by role: <code>retrieval_llm=gpt-4o-mini</code>, <code>gen_llm=gpt-4.1</code>, <code>learn_llm=gpt-4.1</code>, with <code>text-embedding-3-large</code> (dimensions=1536) for embeddings.</p>
+  <pre><code class="language-python">retrieval_llm = ChatOpenAI(
+   api_key=SecretStr(raw_api_key),
+    temperature=0,
+    model="gpt-4o-mini",
+    timeout=30,
+    max_retries=3
+)
+
+gen_llm = ChatOpenAI(
+    model="gpt-4.1",
+    api_key=SecretStr(raw_api_key),
+    ...</code></pre>
+  <p class="caption"><code class="fileref">agent.py:58</code> &mdash; role-specialized OpenAI models in the final version.</p>
+
+  <h3 id="threshold-table">Thresholds across versions</h3>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Purpose</th><th>v2 (pgvector)</th><th>agent.py (FAISS)</th><th>Reference</th></tr></thead>
+      <tbody>
+        <tr><td>Insert dedup</td><td>0.95</td><td>(JSON-store dedup)</td><td><code class="fileref">agent_v2.py:222</code></td></tr>
+        <tr><td>Search relevance floor</td><td>0.30</td><td>0.38 default</td><td><code class="fileref">agent.py:1229</code></td></tr>
+        <tr><td>Deep search</td><td>&mdash;</td><td>0.28</td><td><code class="fileref">agent.py:1744</code></td></tr>
+        <tr><td>REQUIRED_DATA fallback</td><td>&mdash;</td><td>0.28 (hardcoded)</td><td><code class="fileref">agent.py:2416</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="callout callout--warning">
+    <p class="callout__title">Different similarity scales</p>
+    <p>v2's pgvector thresholds and <code>agent.py</code>'s FAISS thresholds are <em>both</em> cosine-on-normalized-vectors, but the values were tuned independently. Do not transplant a v2 number into the FAISS path expecting equivalent recall.</p>
+  </div>
+</section>
+
+<section id="deep">
+  <h2 id="deep-h">Deep Dive &amp; Edge Cases</h2>
+
+  <details>
+    <summary>Why the graph stayed at three nodes</summary>
+    <p>v2, v3, and <code>agent.py</code> all compile the identical linear graph: <code>START &rarr; retrieve_memories &rarr; route_tools &rarr; generate_response &rarr; END</code> (<code class="fileref">agent.py:3515</code>). The v1 <code>update_memories</code> node and its conditional routing are commented out; learning moved to fire-and-forget background tasks that return to the user instantly. The team encoded sophistication (HyDE planning, REQUIRED_DATA, artifact extraction) as in-node async sub-steps and large structured prompts rather than new edges &mdash; keeping orchestration trivially debuggable and letting the self-correction loop run as an inline second pass instead of a cyclic graph that LangGraph would need recursion limits for. See the <a href="architecture.html#implementation">Architecture</a> for the live graph.</p>
+    <pre><code class="language-python">workflow.add_node("retrieve_memories", retrieve_memories_node)
+workflow.add_node("route_tools", route_tools_node)  # NEW
+workflow.add_node("generate_response", generate_response_node)
+# workflow.add_node("update_memories", update_memories_node)
+
+workflow.add_edge(START, "retrieve_memories")
+workflow.add_edge("retrieve_memories", "route_tools")  # NEW PATH
+workflow.add_edge("route_tools", "generate_response")  # NEW PATH
+# workflow.add_conditional_edges("generate_response", route_after_generation)
+# workflow.add_edge("update_memories", END)
+workflow.add_edge("generate_response", END)  # 🚀 Returns to the user instantly!</code></pre>
+    <p class="caption"><code class="fileref">agent.py:3515</code> &mdash; final 3-node compile with v1 routing left as commented history.</p>
+  </details>
+
+  <details>
+    <summary>Benchmark sync: flushing fire-and-forget writes before reading</summary>
+    <p>From v3 on, memory writes run as background tasks tracked in <code>PENDING_LEARNING_TASKS</code> under <code>LEARNING_SEMAPHORE</code> (2 in v3, raised to 4 in <code>agent.py</code>). To avoid reading stale memory during eval, <code>retrieve_memories_node</code> checks <code>skip_learning</code> and, if set, awaits <code>asyncio.gather</code> of all pending tasks before retrieving.</p>
+    <pre><code class="language-python">global PENDING_LEARNING_TASKS
+if state.get("skip_learning", False) and PENDING_LEARNING_TASKS:
+    print(
+        f"⏳ [Benchmark Sync] Waiting for {len(PENDING_LEARNING_TASKS)} background chunks to finish saving to DB..."
+    )
+    await asyncio.gather(*PENDING_LEARNING_TASKS, return_exceptions=True)
+    print("✅ [Benchmark Sync] All memories saved. Proceeding with retrieval.")</code></pre>
+    <p class="caption"><code class="fileref">agent.py:1521</code> &mdash; deterministic eval requires flushing pending learning first. See <a href="benchmarks.html#overview">Benchmarks</a>.</p>
+  </details>
+
+  <details>
+    <summary>Tooling and routing: where the middle node came from</summary>
+    <p>v1 had no tool routing at all. The <code>route_tools_node</code> appears at <code class="fileref">agent_v2.py:508</code>, picking skills for the turn via the tool manager. That node and its skill router carried forward unchanged in topology through v3 and <code>agent.py</code> &mdash; another example of growth happening inside a node rather than as new graph structure. See the <a href="tool-system.html#overview">Tool System</a>.</p>
+  </details>
+
+  <details>
+    <summary>Conservative-by-design structured extraction</summary>
+    <p><code class="fileref">agent.py:807</code> explicitly leaves generic headings, numbered sections, and <code>Label: value</code> lines to the learning LLM, restricting deterministic list extraction to named recommendation/artifact items and capping at 60 &mdash; because extracting everything floods Episodic memory.</p>
+    <pre><code class="language-python"># Keep deterministic extraction high-signal only. Generic headings, numbered
+# sections, and `Label: value` lines are intentionally left to the learning
+# model because extracting all of them floods Episodic memory. List extraction
+# is restricted to named recommendation/artifact items and capped per block.
+return _dedupe_keep_order(memories)[:MAX_STRUCTURED_ARTIFACT_MEMORIES]</code></pre>
+    <p class="caption"><code class="fileref">agent.py:807</code> &mdash; regex grabs high-signal tabular/quantitative rows; the LLM editor handles fuzzy prose.</p>
+  </details>
+</section>
+
+<section id="gotchas">
+  <h2 id="gotchas-h">Insights &amp; Gotchas</h2>
+
+  <div class="callout callout--surprise">
+    <p class="callout__title">v2 and v3 import faiss but never use it</p>
+    <p>Both <code class="fileref">agent_v2.py:10</code> and <code class="fileref">agent_v3.py:8</code> <code>import faiss</code>, but every faiss reference (<code>IndexFlatIP</code>, <code>normalize_L2</code>, <code>read_index</code>) lives inside a commented-out legacy <code>VectorMemoryManager</code> block. The live storage in v2/v3 is Supabase pgvector. The FAISS import is dead weight foreshadowing the <code>agent.py</code> migration &mdash; the actual local-FAISS pivot only happens in <code>agent.py</code>.</p>
+  </div>
+
+  <div class="callout callout--insight">
+    <p class="callout__title">The LangGraph barely changed; the nodes exploded</p>
+    <p>v2, v3, and <code>agent.py</code> all compile the identical 3-node linear graph (<code class="fileref">agent.py:3515</code>). The v1 update node and conditional routing are commented out; learning moved to background tasks. So "evolution" is almost entirely inside node bodies and prompt strings, not graph topology &mdash; the generation prompt alone grew from ~73 lines (v1) to ~713 (<code>agent.py</code>).</p>
+  </div>
+
+  <div class="callout callout--design">
+    <p class="callout__title">Learning is fire-and-forget, but benchmarks force a sync</p>
+    <p>From v3 on, memory writes run as background tasks under <code>LEARNING_SEMAPHORE</code> (2 in v3, 4 in <code>agent.py</code>). To prevent reading stale memory during eval, <code>retrieve_memories_node</code> awaits all pending tasks when <code>skip_learning</code> is set (<code class="fileref">agent.py:1521</code>). Miss this and benchmark results become non-deterministic.</p>
+  </div>
+
+  <div class="callout callout--gotcha">
+    <p class="callout__title">Dedup/relevance thresholds are version- and mode-specific</p>
+    <p>v2 uses pgvector <code>match_threshold</code> 0.95 (insert dedup) and 0.30 (search). <code>agent.py</code> FAISS search defaults to <code>0.38</code> (<code class="fileref">agent.py:1229</code>), the HyDE planner can drop it to 0.28 in deep mode, and the REQUIRED_DATA fallback hardcodes 0.28. Conflating v2's pgvector scale with <code>agent.py</code>'s FAISS scale will mislead any tuning.</p>
+  </div>
+
+  <div class="callout callout--note">
+    <p class="callout__title">README claims describe the latest file only</p>
+    <p><code class="fileref">README.md:79</code> says "Local-first memory: no Supabase pgvector dependency" and lists FAISS/HyDE/self-correcting retrieval &mdash; accurate for <code>agent.py</code> (v0.4.0). But that is <em>only</em> true of <code>agent.py</code>; <code>agent_v2.py</code>/<code>agent_v3.py</code> still hard-depend on Supabase, requiring <code>SUPABASE_URL</code> + service-role key at import (<code class="fileref">agent_v2.py:40</code>).</p>
+  </div>
+
+  <div class="callout callout--tip">
+    <p class="callout__title">Positioned against Hermes and OpenClaw</p>
+    <p><code class="fileref">README.md:7</code> frames Quarq as "an open, inspectable alternative to memory agents such as Hermes or OpenClaw," emphasizing durable local memory, strict attribution, self-correcting retrieval, and benchmark-grade long-term recall &mdash; the exact capabilities the v1&rarr;agent.py arc was built to deliver. Status (<code class="fileref">README.md:674</code>) marks v0.4.0 an active OSS release candidate with roadmap items: dependency trimming, tests, Docker, memory compaction, multi-user serving.</p>
+  </div>
+
+  <h3 id="design-decisions">Design decisions in brief</h3>
+  <dl class="deflist">
+    <dt>Migrate pgvector &rarr; local FAISS + JSON</dt>
+    <dd>Removes a cloud dependency and network latency from the hot retrieval path, gives per-<code>AGENT_ID</code> isolated memory folders so parallel benchmark workers cannot collide, and makes memory inspectable on disk &mdash; serving the "open, inspectable, local-first" positioning.</dd>
+    <dt>Keep 3 nodes; grow logic inside them</dt>
+    <dd>Encoding sophistication as in-node async sub-steps and large prompts keeps orchestration debuggable and lets self-correction run as an inline second pass rather than a cyclic graph needing recursion limits.</dd>
+    <dt>Add REQUIRED_DATA rather than trust pass-1</dt>
+    <dd>Long-memory benchmarks punish hallucinated/cross-contaminated answers. The LLM can declare "I lack the exact data" and emit precise re-query keywords; the FALLBACK override forbids re-flagging so the loop is bounded to one extra pass.</dd>
+    <dt>Split LLM roles across three OpenAI models</dt>
+    <dd>Cheap <code>gpt-4o-mini</code> for high-volume retrieval/routing; correctness-critical <code>gpt-4.1</code> for generation and memory editing &mdash; balancing cost and quality on the token-heavy stage.</dd>
+    <dt>Background learning with a semaphore</dt>
+    <dd>Returns responses instantly instead of blocking on consolidation; the semaphore caps concurrent writes and <code>PENDING_LEARNING_TASKS</code> lets benchmark mode flush before measuring recall.</dd>
+  </dl>
+</section>
+
+<section id="related">
+  <h2 id="related-h">Related</h2>
+  <div class="relbox">
+    <div>
+      <h4>Uses</h4>
+      <ul>
+        <li><a href="vector-store.html#overview">Vector Store (FAISS)</a> &mdash; the rewritten VectorMemoryManager</li>
+        <li><a href="retrieval-pipeline.html#concepts">Retrieval Pipeline</a> &mdash; HyDE + hybrid + dynamic depth</li>
+        <li><a href="memory-system.html#overview">Memory System</a> &mdash; the three-tier model</li>
+      </ul>
+    </div>
+    <div>
+      <h4>Used by</h4>
+      <ul>
+        <li><a href="architecture.html#overview">Architecture</a> &mdash; the stable 3-node graph</li>
+        <li><a href="self-correcting-retrieval.html#overview">Self-Correcting Retrieval</a> &mdash; the REQUIRED_DATA loop</li>
+        <li><a href="structured-artifacts.html#overview">Structured Artifacts</a> &mdash; the agent.py-only extractor</li>
+      </ul>
+    </div>
+    <div>
+      <h4>See also</h4>
+      <ul>
+        <li><a href="learning-pipeline.html#overview">Learning Pipeline</a> &mdash; background consolidation</li>
+        <li><a href="benchmarks.html#overview">Benchmarks &amp; Eval</a> &mdash; why the sync matters</li>
+        <li><a href="surprises.html#overview">Surprises &amp; Gotchas</a> &mdash; dead faiss imports and more</li>
+        <li><a href="glossary.html#overview">Glossary &amp; Concepts</a> &mdash; every term indexed</li>
+      </ul>
+    </div>
+  </div>
+  <div class="pill-links">
+    <a href="index.html#overview">Home</a>
+    <a href="architecture.html#implementation">Graph topology</a>
+    <a href="vector-store.html#implementation">FAISS internals</a>
+    <a href="retrieval-pipeline.html#implementation">HyDE planner</a>
+    <a href="self-correcting-retrieval.html#deep">FALLBACK pass</a>
+    <a href="structured-artifacts.html#implementation">Extractors</a>
+  </div>
+</section>
+    </main>
+    <nav id="toc"></nav>
+  </div></div>
+  <footer class="page-footer"></footer>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

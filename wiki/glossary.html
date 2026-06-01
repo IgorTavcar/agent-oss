@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glossary &amp; Concepts · Quarq Agent Wiki</title>
+<meta name="description" content="A searchable A-Z index of every concept in the Quarq Agent codebase, linked to the page that explains it.">
+<meta name="generator" content="quarq-wiki">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"DefinedTermSet","name":"Quarq Agent Glossary","description":"Concept index for the Quarq Agent codebase."}
+</script>
+</head>
+<body data-page="glossary">
+<div class="scrim"></div>
+<aside id="sidebar"></aside>
+<div class="page">
+  <header id="topbar">
+    <button id="menu-toggle" aria-label="Toggle navigation">&#9776;</button>
+    <nav id="breadcrumb"></nav>
+    <div id="search-box">
+      <input id="search-input" type="search" placeholder="Search the wiki...  (press /)" autocomplete="off" spellcheck="false">
+      <div id="search-results"></div>
+    </div>
+    <button id="theme-toggle" aria-label="Toggle theme">&#9728;&#65039;</button>
+  </header>
+  <div class="content"><div class="content-grid">
+    <main class="content-inner">
+
+      <div class="page-title-wrap">
+        <div class="eyebrow">Meta</div>
+        <h1>Glossary &amp; Concept Index</h1>
+        <p class="lead">Every concept in the codebase, defined once and linked to the page that owns it. Rendered live from the machine-readable <a href="concepts.json">concepts.json</a> knowledge graph.</p>
+      </div>
+
+      <section id="overview">
+        <h2 id="overview-h">Filter</h2>
+        <p>Type to filter concepts by term or definition. <span id="concept-count" class="badge"></span></p>
+        <div style="position:relative;width:100%;max-width:520px;margin:10px 0 4px">
+          <input id="gloss-filter" type="search" placeholder="Filter concepts (e.g. HyDE, threshold, episodic)..." autocomplete="off" spellcheck="false"
+                 style="width:100%;padding:9px 12px;background:var(--bg-elev);border:1px solid var(--border);border-radius:9px;color:var(--text);font-size:14px;font-family:var(--sans)">
+        </div>
+      </section>
+
+      <section id="concepts">
+        <h2 id="concepts-h">Concepts A&ndash;Z</h2>
+        <div id="gloss-body"><p style="color:var(--text-faint)">Loading concepts&hellip;</p></div>
+      </section>
+
+      <section id="byarea">
+        <h2 id="byarea-h">Concepts by area</h2>
+        <div id="gloss-byarea"></div>
+      </section>
+
+      <section id="related">
+        <h2 id="related-h">Related</h2>
+        <div class="pill-links" id="gloss-pages"></div>
+      </section>
+
+    </main>
+    <nav id="toc"></nav>
+  </div></div>
+  <footer class="page-footer"></footer>
+</div>
+<script>
+  window.QUARQ_PAGE_READY = function (ctx) {
+    var byId = ctx.byId;
+    var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
+
+    fetch("concepts.json").then(function (r) { return r.json(); }).then(function (data) {
+      var concepts = (data.concepts || []).slice();
+      concepts.sort(function (a, b) { return a.term.toLowerCase() < b.term.toLowerCase() ? -1 : 1; });
+      var countEl = document.getElementById("concept-count");
+      if (countEl) countEl.textContent = concepts.length + " concepts across " + (data.pages || []).length + " pages";
+
+      function pageLink(c) {
+        var pg = byId[c.page];
+        var href = c.page + ".html" + (c.anchor ? "#" + c.anchor : "#concepts");
+        return '<a href="' + href + '">' + esc(pg ? pg.title : c.page) + "</a>";
+      }
+
+      function renderAZ(list) {
+        if (!list.length) { return '<p class="sr-empty">No matching concepts.</p>'; }
+        var groups = {}, letters = [];
+        list.forEach(function (c) {
+          var L = (c.term[0] || "#").toUpperCase();
+          if (!/[A-Z]/.test(L)) L = "#";
+          if (!groups[L]) { groups[L] = []; letters.push(L); }
+          groups[L].push(c);
+        });
+        letters.sort();
+        return letters.map(function (L) {
+          var rows = groups[L].map(function (c) {
+            return "<dt>" + esc(c.term) + ' <span style="font-weight:400;color:var(--text-faint);font-size:.82em">&middot; ' + pageLink(c) + "</span></dt>" +
+                   "<dd>" + esc(c.definition) + "</dd>";
+          }).join("");
+          return '<h3 id="az-' + L.toLowerCase() + '" style="color:var(--accent)">' + L + '</h3><dl class="deflist">' + rows + "</dl>";
+        }).join("");
+      }
+
+      var body = document.getElementById("gloss-body");
+      body.innerHTML = renderAZ(concepts);
+
+      var filter = document.getElementById("gloss-filter");
+      if (filter) filter.addEventListener("input", function () {
+        var q = filter.value.trim().toLowerCase();
+        var list = q ? concepts.filter(function (c) {
+          return (c.term + " " + c.definition).toLowerCase().indexOf(q) >= 0;
+        }) : concepts;
+        body.innerHTML = renderAZ(list);
+      });
+
+      // by area
+      var areas = {};
+      concepts.forEach(function (c) { (areas[c.page] = areas[c.page] || []).push(c); });
+      var areaHtml = (data.pages || []).filter(function (p) { return areas[p.id]; }).map(function (p) {
+        var items = areas[p.id].map(function (c) { return "<li>" + esc(c.term) + "</li>"; }).join("");
+        return '<details><summary>' + esc(p.title) + ' <span class="badge" style="margin-left:6px">' + areas[p.id].length + "</span></summary>" +
+               '<p><a href="' + p.id + '.html">Open ' + esc(p.title) + " &rarr;</a></p><ul>" + items + "</ul></details>";
+      }).join("");
+      document.getElementById("gloss-byarea").innerHTML = areaHtml || '<p style="color:var(--text-faint)">No area data.</p>';
+
+      // page pills
+      var pages = (data.pages || []).map(function (p) { return '<a href="' + p.id + '.html">' + esc(p.title) + "</a>"; }).join("");
+      document.getElementById("gloss-pages").innerHTML = pages;
+    }).catch(function () {
+      document.getElementById("gloss-body").innerHTML = '<div class="callout callout--warning"><p class="callout__title">concepts.json not found</p><p>The concept index is generated after the wiki build completes.</p></div>';
+    });
+  };
+</script>
+<script src="app.js"></script>
+</body>
+</html>

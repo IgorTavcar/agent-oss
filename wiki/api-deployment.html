@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API & Deployment · Quarq Agent Wiki</title>
+<meta name="description" content="Every external caller reaches the agent through exactly one function — `agent_connector.get_quarq_response()` — which builds the LangGraph `AgentState">
+<meta name="generator" content="quarq-wiki">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"TechArticle","headline":"API & Deployment - Quarq Agent","description":"Every external caller reaches the agent through exactly one function — `agent_connector.get_quarq_response()` — which builds the LangGraph `AgentState","about":"Quarq Agent codebase","isPartOf":{"@type":"WebSite","name":"Quarq Agent Wiki"},"keywords":"Single integration gateway, Single-tenant worker, AgentState, channel_type, wipe_all_memories_for_api, PENDING_LEARNING_TASKS, Environment-driven config, Local-first stack"}
+</script>
+</head>
+<body data-page="api-deployment">
+<div class="scrim"></div>
+<aside id="sidebar"></aside>
+<div class="page">
+  <header id="topbar">
+    <button id="menu-toggle" aria-label="Toggle navigation">&#9776;</button>
+    <nav id="breadcrumb"></nav>
+    <div id="search-box">
+      <input id="search-input" type="search" placeholder="Search the wiki...  (press /)" autocomplete="off" spellcheck="false">
+      <div id="search-results"></div>
+    </div>
+    <button id="theme-toggle" aria-label="Toggle theme">&#9728;&#65039;</button>
+  </header>
+  <div class="content"><div class="content-grid">
+    <main class="content-inner">
+<div class="page-title-wrap">
+  <div class="eyebrow">Operations</div>
+  <h1>API &amp; Deployment</h1>
+  <p class="lead">One async gateway function, one single-tenant FastAPI worker, and three HTTP endpoints are the entire external surface of the Quarq Agent.</p>
+  <div class="tag-row">
+    <span class="badge badge--concept">agent_connector.get_quarq_response</span>
+    <span class="badge"><code class="fileref">main.py</code> FastAPI worker</span>
+    <span class="badge badge--concept">single-tenant per container</span>
+    <span class="badge badge--warn">USER_ID required at boot</span>
+    <span class="badge badge--type">fastapi 0.135.3</span>
+    <span class="badge badge--type">v0.4.0</span>
+  </div>
+</div>
+
+<section id="overview">
+  <h2 id="overview-h">Overview</h2>
+  <div class="summary">
+    <p>Every external caller reaches the agent through exactly one function — <code>agent_connector.get_quarq_response()</code> — which builds the LangGraph <code>AgentState</code> and <code>await app.ainvoke()</code>s the compiled graph. <code class="fileref">main.py</code> is a single-tenant FastAPI worker (one container = one <code>USER_ID</code>, required at boot) exposing <code>GET /</code> (health), <code>POST /api/chat</code>, and <code>POST /api/memories/wipe</code>. Configuration is entirely environment-driven, and the stack is langgraph + langchain-openai + faiss-cpu + fastapi with a lightweight ruff/pyright CI on Python 3.11.</p>
+  </div>
+  <p>The external contract is deliberately tiny. The internal <a href="architecture.html#overview">LangGraph StateGraph</a> can be reshaped freely as long as the gateway keeps translating between the public arguments (<code>prompt</code>, <code>chat_history</code>, <code>user_id</code>, <code>channel_type</code>, <code>skip_learning</code>, <code>current_date</code>) and the internal <a href="#concepts">AgentState</a> shape. Callers — the HTTP worker, webhooks, and the <a href="benchmarks.html#overview">benchmark runners</a> — never import <code>agent.py</code> directly.</p>
+  <pre class="mermaid">flowchart LR
+  ND[Node dispatcher] --&gt; CH[POST /api/chat]
+  subgraph worker [main.py worker]
+    CH --&gt; GW[get_quarq_response]
+    WP[POST /api/memories/wipe] --&gt; WA[wipe_all_memories_for_api]
+  end
+  GW --&gt; AS[AgentState] --&gt; APP[compiled LangGraph app]
+  APP --&gt; OAI[OpenAI models]
+  APP --&gt; LM[(local_memory/AGENT_ID)]
+  WA --&gt; LM</pre>
+</section>
+
+<section id="concepts">
+  <h2 id="concepts-h">Key Concepts</h2>
+  <dl class="deflist">
+    <dt>Single integration gateway</dt>
+    <dd><code>agent_connector.get_quarq_response</code> is the ONLY entry point external callers may use. <code class="fileref">main.py</code>, webhooks, and benchmark runners go through it; they never import from <code>agent.py</code> or <code>multimodal.py</code> directly (the one sanctioned exception is <code class="fileref">main.py</code> importing <code>wipe_all_memories_for_api</code>).</dd>
+
+    <dt>Single-tenant worker</dt>
+    <dd><code class="fileref">main.py</code> serves exactly one user. Identity is injected once at container start via the <code>USER_ID</code> env var (read into <code>AGENT_USER_ID</code>); every <code>/api/chat</code> call reuses that fixed <code>user_id</code>. A Node dispatcher fans prompts out to the right container's <code>POST /api/chat</code>.</dd>
+
+    <dt>AgentState</dt>
+    <dd>The <code>TypedDict</code> (<code class="fileref">agent.py:1497</code>) that the gateway must fully populate as the LangGraph <code>initial_state</code>: <code>user_prompt</code>, <code>chat_history</code>, the three memory contexts, <code>selected_skills</code>/<code>skill_markdown</code>, <code>final_response</code>, <code>skip_learning</code>, <code>user_id</code>, <code>channel_type</code>, <code>metrics</code>, <code>current_date</code>. (The <code>TypedDict</code> also declares <code>hyde_queries</code> at <code class="fileref">agent.py:1503</code>, but the gateway leaves it unset &mdash; the retrieval node fills it mid-graph.) See <a href="architecture.html#concepts">Architecture</a> for the full state model.</dd>
+
+    <dt>channel_type</dt>
+    <dd>A string tag (<code>'web'</code>, <code>'telegram'</code>, <code>'terminal'</code>, <code>'benchmark'</code>) carried in <code>AgentState</code>. <code>channel_type=='benchmark'</code> disables tool routing entirely (<code class="fileref">agent.py:1907</code>); it is distinct from <code>skip_learning</code>, which gates background learning and the pre-question sync wait.</dd>
+
+    <dt>wipe_all_memories_for_api</dt>
+    <dd>The API-safe wipe (<code class="fileref">agent.py:1381</code>). It first awaits <code>wait_for_pending_learning_before_wipe()</code> so in-flight background learning tasks finish writing, then calls <code>wipe_all_memories()</code> to clear the semantic/episodic <a href="vector-store.html#overview">FAISS stores</a> and procedural rules for this <code>AGENT_ID</code>.</dd>
+
+    <dt>PENDING_LEARNING_TASKS</dt>
+    <dd>A module-level <code>set</code> (<code class="fileref">agent.py:100</code>) tracking fire-and-forget background <a href="learning-pipeline.html#overview">learning</a> asyncio tasks, bounded by <code>LEARNING_SEMAPHORE = asyncio.Semaphore(4)</code>. The wipe endpoint and benchmark sync both drain it via <code>asyncio.gather</code> before proceeding.</dd>
+
+    <dt>Environment-driven config</dt>
+    <dd>All identity, storage, persona, and credentials come from env vars loaded with python-dotenv. <code>agent.py</code> raises at import if <code>OPENAI_API_KEY</code> is missing; <code class="fileref">main.py</code> raises <code>RuntimeError</code> at startup if <code>USER_ID</code> is unset.</dd>
+
+    <dt>Local-first stack</dt>
+    <dd>langgraph (orchestration), langchain-openai (LLMs + embeddings), faiss-cpu (vector store), fastapi/uvicorn (serving). <code>supabase 2.29.0</code> is still pinned but legacy — only used by older <code>agent_v2/v3</code> variants and identity skills, not the core local path.</dd>
+  </dl>
+</section>
+
+<section id="implementation">
+  <h2 id="implementation-h">Implementation Highlights</h2>
+
+  <h3 id="the-gateway">The single gateway builds AgentState and invokes the graph</h3>
+  <p><code>get_quarq_response</code> constructs the full <code>AgentState</code> dict, calls <code>await app.ainvoke(initial_state)</code>, then extracts the final response, metrics, and the three retrieved memory contexts. On any exception it logs and returns a graceful fallback tuple so a graph crash never propagates a 500 from the gateway itself. The return shape is a 3-tuple <code>(text, metrics, contexts)</code> — note the type hint reads <code>Tuple[str, dict,dict]</code>.</p>
+  <pre><code class="language-python">final_state = await app.ainvoke(initial_state)
+contexts = {
+    "semantic": final_state.get("semantic_context", ""),
+    "episodic": final_state.get("episodic_context", ""),
+    "procedural": final_state.get("procedural_context", "")
+}
+return final_state["final_response"], final_state.get("metrics", {}), contexts</code></pre>
+  <p class="caption">The entire integration surface: invoke graph, return <code>(response, metrics, contexts)</code> — <code class="fileref">agent_connector.py:57-66</code></p>
+
+  <h3 id="boot-guard">USER_ID is a hard boot requirement for the worker</h3>
+  <p><code class="fileref">main.py</code> reads <code>USER_ID</code> at import and raises <code>RuntimeError</code> immediately if it is missing — the container will not start without it. This encodes the single-tenant design: identity is fixed for the process lifetime and injected at <code>docker run</code> time, not per request.</p>
+  <pre><code class="language-python">AGENT_USER_ID = os.getenv("USER_ID")
+if not AGENT_USER_ID:
+    raise RuntimeError("USER_ID environment variable is required")</code></pre>
+  <p class="caption">Worker refuses to start without USER_ID — <code class="fileref">main.py:31-33</code></p>
+
+  <h3 id="endpoints">Three HTTP endpoints, all pinned to one user</h3>
+  <p><code>GET /</code> is a health probe returning <code>{status, user_id}</code>. <code>POST /api/chat</code> validates a non-empty prompt (400 otherwise), forwards a <code>ChatRequest</code> through the gateway with the fixed <code>AGENT_USER_ID</code> and an empty <code>chat_history=[]</code>, and returns <code>{response, metrics, contexts}</code>. <code>POST /api/memories/wipe</code> calls <code>wipe_all_memories_for_api()</code>. Errors are caught and re-raised as HTTP 500.</p>
+  <pre><code class="language-python">@app.post("/api/chat")
+async def chat(req: ChatRequest):
+    if not req.prompt or not req.prompt.strip():
+        raise HTTPException(status_code=400, detail="prompt is required")
+
+    try:
+        response, metrics, contexts = await get_quarq_response(
+            user_prompt=req.prompt,
+            user_id=AGENT_USER_ID,
+            channel_type=req.channel_type,
+            chat_history=[],
+            skip_learning=req.skip_learning,
+            current_date=req.current_date,
+        )
+        return {"response": response, "metrics": metrics, "contexts": contexts}</code></pre>
+  <p class="caption">POST /api/chat: validate, dispatch through gateway, return — <code class="fileref">main.py:51-65</code></p>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Method &amp; path</th><th>Body / params</th><th>Returns</th><th>Errors</th></tr></thead>
+      <tbody>
+        <tr><td><code>GET /</code></td><td>none</td><td><code>{status: "ok", user_id}</code></td><td>—</td></tr>
+        <tr><td><code>POST /api/chat</code></td><td><code>ChatRequest</code>: <code>prompt</code>, <code>channel_type="web"</code>, <code>skip_learning=false</code>, <code>current_date=null</code></td><td><code>{response, metrics, contexts}</code></td><td>400 empty prompt; 500 wrapped</td></tr>
+        <tr><td><code>POST /api/memories/wipe</code></td><td>none</td><td><code>{status: "ok", user_id}</code></td><td>500 wrapped</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 id="wipe-drain">Wipe waits for pending learning before clearing memory</h3>
+  <p><code>wipe_all_memories_for_api</code> is the API-safe wrapper: it first drains all in-flight background learning tasks so no half-written memory survives, then performs the actual clear of semantic/episodic FAISS stores and procedural rules. This prevents a race where a fire-and-forget learning task writes a memory microseconds after the wipe completes.</p>
+  <pre><code class="language-python">async def wipe_all_memories_for_api():
+    """API-safe memory wipe used by benchmark/external callers."""
+    await wait_for_pending_learning_before_wipe()
+    await wipe_all_memories()</code></pre>
+  <p class="caption">Drain pending learning, then wipe — <code class="fileref">agent.py:1381-1384</code></p>
+
+  <h3 id="learning-fire-and-forget">Background learning is fired from generate_response, not a graph node</h3>
+  <p>The compiled graph is just <code>START -&gt; retrieve_memories -&gt; route_tools -&gt; generate_response -&gt; END</code>. There is no wired <code>update_memories</code> node (it is commented out). Instead <code>generate_response_node</code> creates a bounded asyncio task and registers it in <code>PENDING_LEARNING_TASKS</code>, so the user gets the response immediately while learning runs in the background under a 4-way semaphore.</p>
+  <pre><code class="language-python">workflow.add_edge(START, "retrieve_memories")
+workflow.add_edge("retrieve_memories", "route_tools")  # NEW PATH
+workflow.add_edge("route_tools", "generate_response")  # NEW PATH
+# workflow.add_conditional_edges("generate_response", route_after_generation)
+# workflow.add_edge("update_memories", END)
+workflow.add_edge("generate_response", END)  # Returns to the user instantly!
+
+app = workflow.compile()</code></pre>
+  <p class="caption">The real graph: learning is fire-and-forget outside it — <code class="fileref">agent.py:3520-3527</code></p>
+
+  <h3 id="run-modes">Two ways to run: terminal REPL or uvicorn server</h3>
+  <p><code>agent.py</code> <code>__main__</code> runs an interactive <code>main_chat_loop</code> (<code>python agent.py</code>) using a hardcoded <code>user_id='local_terminal_user'</code>, <code>channel_type='terminal'</code>. The HTTP path is <code>uvicorn main:app --reload</code>. Both ultimately drive the same compiled <code>app</code> graph; the terminal loop bypasses the gateway and invokes <code>app.ainvoke</code> directly.</p>
+  <pre><code class="language-bash">curl -X POST http://127.0.0.1:8000/api/chat \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "What do you remember about me?", "channel_type": "web"}'</code></pre>
+  <p class="caption">Quick Start: calling the running worker — <code class="fileref">README.md:626-628</code></p>
+
+  <h3 id="models-and-stack">Models and stack are env-/code-pinned</h3>
+  <p>Core LLMs are instantiated at module import in <code>agent.py</code>: retrieval planning <span class="badge badge--model">gpt-4o-mini</span> (temp 0, timeout 30), generation <span class="badge badge--model">gpt-4.1</span>, learning <span class="badge badge--model">gpt-4.1</span> (timeout 60), embeddings <span class="badge badge--model">text-embedding-3-large</span> truncated to <code>dimensions=1536</code>.</p>
+  <pre><code class="language-python">retrieval_llm = ChatOpenAI(... model="gpt-4o-mini", timeout=30 ...)
+gen_llm      = ChatOpenAI(... model="gpt-4.1" ...)
+learn_llm    = ChatOpenAI(... model="gpt-4.1", timeout=60 ...)
+EMBED_MODEL  = "text-embedding-3-large"  # dimensions=1536</code></pre>
+  <p class="caption">Model mix wired at import time — <code class="fileref">agent.py:58-89</code></p>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Package</th><th>Pin</th><th>Role</th></tr></thead>
+      <tbody>
+        <tr><td><code>langgraph</code></td><td>1.1.6</td><td>StateGraph orchestration</td></tr>
+        <tr><td><code>langchain-openai</code></td><td>1.1.13</td><td>LLM + embedding clients</td></tr>
+        <tr><td><code>faiss-cpu</code></td><td>1.13.2</td><td>vector store</td></tr>
+        <tr><td><code>openai</code></td><td>2.31.0</td><td>underlying API SDK</td></tr>
+        <tr><td><code>fastapi</code></td><td>0.135.3</td><td>HTTP worker</td></tr>
+        <tr><td><code>uvicorn</code></td><td>0.34.2</td><td>ASGI server</td></tr>
+        <tr><td><code>supabase</code></td><td>2.29.0 (legacy)</td><td>identity skills + agent_v2/v3 only</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="caption">Runtime stack — <code class="fileref">requirements.txt:14,15,49,50</code></p>
+
+  <h3 id="ci">CI: ruff blocking, pyright advisory</h3>
+  <p>GitHub Actions (<code class="fileref">.github/workflows/ci.yml</code>) runs on push/PR to <code>main</code>, on Python 3.11. It installs requirements + ruff + pyright, runs <code>ruff check .</code> (blocking) and <code>pyright --pythonversion 3.11</code> with <code>continue-on-error: true</code> (advisory until full type coverage). <code class="fileref">ruff.toml</code> targets <code>py311</code>, excludes the legacy <code>agent_v1/v2/v3</code> and debug scripts, and selects only F/E4/E7/E9/W rule families.</p>
+  <pre><code class="language-yaml">      - name: Lint with ruff
+        run: ruff check .
+      - name: Type-check with pyright
+        run: pyright --pythonversion 3.11
+        continue-on-error: true  # advisory until full type coverage is added</code></pre>
+  <p class="caption">Lint blocks; type-check is advisory — <code class="fileref">.github/workflows/ci.yml:29-34</code></p>
+</section>
+
+<section id="deep">
+  <h2 id="deep-h">Deep Dive &amp; Edge Cases</h2>
+
+  <details>
+    <summary>Configuration matrix: required vs. optional env vars</summary>
+    <p>Identity, storage, persona, and credentials all flow through <code>.env</code> (see <code class="fileref">.env.example:2-31</code>). Two of these are hard requirements; the rest have defaults or are skill-gated.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Variable</th><th>Required</th><th>Default</th><th>Purpose</th></tr></thead>
+        <tbody>
+          <tr><td><code>OPENAI_API_KEY</code></td><td>yes</td><td>—</td><td>generation, retrieval, learning, embeddings; <code>ValueError</code> at import if missing</td></tr>
+          <tr><td><code>USER_ID</code></td><td>yes (worker)</td><td>—</td><td><code>main.py</code> session identity; <code>RuntimeError</code> at boot if missing</td></tr>
+          <tr><td><code>AGENT_ID</code></td><td>no</td><td><code>local_agent</code></td><td>selects the memory namespace folder</td></tr>
+          <tr><td><code>LOCAL_MEMORY_ROOT</code></td><td>no</td><td><code>./local_memory</code></td><td>root for FAISS/JSON stores</td></tr>
+          <tr><td><code>AGENT_NAME / AGENT_PERSONALITY / AGENT_USE_CASES / AGENT_CUSTOM_PROMPT</code></td><td>no</td><td>—</td><td>persona injected into prompts</td></tr>
+          <tr><td><code>GMAIL_CREDENTIALS_PATH / GCS_* / SUPABASE_*</code></td><td>no</td><td>—</td><td>only needed for the corresponding optional skills</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </details>
+
+  <details>
+    <summary>How the two drain paths differ (wipe vs. benchmark sync)</summary>
+    <p>Both drain <code>PENDING_LEARNING_TASKS</code> with <code>asyncio.gather(..., return_exceptions=True)</code>, but for different reasons:</p>
+    <ul>
+      <li><strong>Wipe path</strong> — <code>wait_for_pending_learning_before_wipe()</code> (<code class="fileref">agent.py:1361</code>) drains so no learning task writes a memory <em>after</em> the clear, guaranteeing a truly blank state.</li>
+      <li><strong>Benchmark sync</strong> — inside <code>retrieve_memories_node</code> (<code class="fileref">agent.py:1522</code>), when <code>skip_learning</code> is true and tasks are pending, it drains so all prior ingested chunks are persisted to FAISS <em>before</em> the final graded question retrieves. See <a href="benchmarks.html#implementation">Benchmarks</a>.</li>
+    </ul>
+  </details>
+
+  <details>
+    <summary>The dead conditional edge: route_after_generation</summary>
+    <p><code>route_after_generation()</code> (<code class="fileref">agent.py:3510</code>) still returns <code>END if skip_learning else "update_memories"</code>, and there is no <code>update_memories</code> node registered (the <code>add_node</code> and <code>add_conditional_edges</code> lines are commented). The conditional logic is preserved as documentation of the original v3 design but never executes — learning was moved into <code>generate_response_node</code> as a tracked task (<code class="fileref">agent.py:2651-2653</code>). See <a href="evolution.html#overview">Agent Evolution</a> for why.</p>
+  </details>
+
+  <details>
+    <summary>Memory namespace selection (AGENT_ID, not USER_ID)</summary>
+    <p>Memory lives under <code>local_memory/&lt;sanitized AGENT_ID&gt;/</code>. <code>LOCAL_AGENT_ID = re.sub(r"[^a-zA-Z0-9_.-]", "_", AGENT_ID)</code> strips disallowed characters (<code class="fileref">agent.py:46</code>). The worker's <code>USER_ID</code> identifies the session/tenant but does <em>not</em> pick the FAISS folder — reuse <code>AGENT_ID</code> to reuse memory, change it for an isolated profile. Parallel benchmark workers exploit this by appending <code>_eval_worker_N</code> to <code>AGENT_ID</code>.</p>
+  </details>
+</section>
+
+<section id="gotchas">
+  <h2 id="gotchas-h">Insights &amp; Gotchas</h2>
+
+  <div class="callout callout--warning">
+    <p class="callout__title">chat_history is always empty over HTTP</p>
+    <p><code>POST /api/chat</code> hardcodes <code>chat_history=[]</code> when calling the gateway (<code class="fileref">main.py:61</code>). Multi-turn conversational context is NOT carried by the HTTP API — only durable <a href="memory-system.html#overview">memory</a> (retrieved from FAISS) provides continuity. The gateway and terminal loop support <code>chat_history</code>, but the worker does not thread it. Callers relying on in-session conversational state will not get it.</p>
+  </div>
+
+  <div class="callout callout--insight">
+    <p class="callout__title">Gateway swallows graph crashes; worker maps them to 500</p>
+    <p><code>get_quarq_response</code> wraps <code>app.ainvoke</code> in try/except and returns a polite fallback string + empty dicts on failure (<code class="fileref">agent_connector.py:68-71</code>). So <code class="fileref">main.py</code>'s <code>/api/chat</code> try/except rarely fires from agent errors — a graph crash yields a <strong>200 with an apology message, not a 500</strong>. The 500 path mainly covers exceptions raised before/around the gateway call.</p>
+  </div>
+
+  <div class="callout callout--surprise">
+    <p class="callout__title">The graph never runs an update_memories node</p>
+    <p>Despite the README architecture diagram and <code>route_after_generation()</code> (<code class="fileref">agent.py:3510</code>) referencing <code>'update_memories'</code>, the node is commented out of the StateGraph. Learning is launched as a tracked asyncio task from inside <code>generate_response_node</code> (<code class="fileref">agent.py:2651-2653</code>). The conditional edge logic exists but is dead.</p>
+  </div>
+
+  <div class="callout callout--design">
+    <p class="callout__title">benchmark vs skip_learning are two different switches</p>
+    <p><code>channel_type=='benchmark'</code> disables tool routing (<code class="fileref">agent.py:1907</code>). <code>skip_learning=True</code> disables background learning AND triggers a synchronous drain of <code>PENDING_LEARNING_TASKS</code> inside <code>retrieve_memories_node</code> before answering (<code class="fileref">agent.py:1522</code>). They are orthogonal; the HTTP API exposes <code>skip_learning</code> via <code>ChatRequest</code> but <code>channel_type</code> defaults to <code>'web'</code>.</p>
+  </div>
+
+  <div class="callout callout--gotcha">
+    <p class="callout__title">No Dockerfile despite docker-centric design</p>
+    <p><code class="fileref">main.py</code>'s header describes injecting <code>USER_ID</code> "at <code>docker run</code> time" and a Node dispatcher, and the README Status lists "Docker packaging" as a next step — but there is no <code>Dockerfile</code> or <code>docker-compose</code> in the repo. The container model is documented intent, not yet shipped tooling.</p>
+  </div>
+
+  <div class="callout callout--note">
+    <p class="callout__title">Two import-time env guards can both raise the OPENAI_API_KEY error</p>
+    <p><code>agent.py</code> validates env at module import: raises <code>ValueError</code> at line 43 if <code>OPENAI_API_KEY</code> is missing, and again checks <code>all([raw_api_key, AGENT_ID])</code> at line 50. <code>AGENT_ID</code> is defaulted to <code>'local_agent'</code> so it can't be falsy, making the second check effectively only re-guard the key. Importing the gateway (which imports <code>agent</code>) triggers these before any request is served.</p>
+  </div>
+
+  <div class="callout callout--tip">
+    <p class="callout__title">AGENT_ID, not USER_ID, selects the memory namespace</p>
+    <p>Memory is stored under <code>local_memory/&lt;sanitized AGENT_ID&gt;/</code> (<code class="fileref">agent.py:46-48</code>; <code>LOCAL_AGENT_ID</code> strips non <code>[A-Za-z0-9_.-]</code> chars). <code>USER_ID</code> identifies the session/tenant for the worker but does NOT pick the FAISS folder. Reuse <code>AGENT_ID</code> to reuse memory; change it for a clean isolated profile.</p>
+  </div>
+</section>
+
+<section id="related">
+  <h2 id="related-h">Related</h2>
+  <div class="relbox">
+    <div>
+      <h4>Uses</h4>
+      <ul>
+        <li><a href="architecture.html#overview">Architecture</a> — the compiled <code>app</code> graph the gateway invokes</li>
+        <li><a href="learning-pipeline.html#deep">Learning Pipeline</a> — the background tasks the wipe endpoint drains</li>
+        <li><a href="vector-store.html#overview">Vector Store</a> — the FAISS stores cleared by the wipe</li>
+      </ul>
+    </div>
+    <div>
+      <h4>Used by</h4>
+      <ul>
+        <li><a href="benchmarks.html#implementation">Benchmarks &amp; Eval</a> — runners call the gateway and the API wipe between questions</li>
+        <li><a href="data-flow.html#overview">Request Lifecycle</a> — traces one prompt from this entry point onward</li>
+      </ul>
+    </div>
+    <div>
+      <h4>See also</h4>
+      <ul>
+        <li><a href="memory-system.html#concepts">Memory System</a> — what AGENT_ID namespaces hold</li>
+        <li><a href="evolution.html#overview">Agent Evolution</a> — how the gateway and graph reshaped over v1-v3</li>
+        <li><a href="surprises.html#overview">Surprises &amp; Gotchas</a> — more non-obvious edges</li>
+        <li><a href="index.html#overview">Home</a> — project map and quick links</li>
+      </ul>
+    </div>
+  </div>
+  <div class="pill-links">
+    <a href="architecture.html#concepts">AgentState model</a>
+    <a href="learning-pipeline.html#gotchas">Fire-and-forget learning</a>
+    <a href="benchmarks.html#concepts">skip_learning sync</a>
+    <a href="glossary.html#overview">Glossary</a>
+  </div>
+</section>
+    </main>
+    <nav id="toc"></nav>
+  </div></div>
+  <footer class="page-footer"></footer>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

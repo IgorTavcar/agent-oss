@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Request Lifecycle · Quarq Agent Wiki</title>
+<meta name="description" content="A single request flows from main.py's POST /api/chat into agent_connector.get_quarq_response, which builds an AgentState TypedDict and calls app.ainvo">
+<meta name="generator" content="quarq-wiki">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"TechArticle","headline":"Request Lifecycle - Quarq Agent","description":"A single request flows from main.py's POST /api/chat into agent_connector.get_quarq_response, which builds an AgentState TypedDict and calls app.ainvo","about":"Quarq Agent codebase","isPartOf":{"@type":"WebSite","name":"Quarq Agent Wiki"},"keywords":"AgentState, app.ainvoke, HyDE query generation, REQUIRED_DATA fallback, ReAct loop, Background learning (fire-and-forget), [STORED_AT][ID] memory line, Benchmark sync barrier"}
+</script>
+</head>
+<body data-page="data-flow">
+<div class="scrim"></div>
+<aside id="sidebar"></aside>
+<div class="page">
+  <header id="topbar">
+    <button id="menu-toggle" aria-label="Toggle navigation">&#9776;</button>
+    <nav id="breadcrumb"></nav>
+    <div id="search-box">
+      <input id="search-input" type="search" placeholder="Search the wiki...  (press /)" autocomplete="off" spellcheck="false">
+      <div id="search-results"></div>
+    </div>
+    <button id="theme-toggle" aria-label="Toggle theme">&#9728;&#65039;</button>
+  </header>
+  <div class="content"><div class="content-grid">
+    <main class="content-inner">
+<div class="page-title-wrap">
+  <div class="eyebrow">Core</div>
+  <h1>Request Lifecycle</h1>
+  <p class="lead">One prompt enters through <code>agent_connector</code>, fans out through a four-node LangGraph (retrieve &rarr; route &rarr; generate &rarr; END), and returns instantly while memory learning detaches into the background.</p>
+  <div class="tag-row">
+    <span class="badge"><code class="fileref">agent.py:1517</code></span>
+    <span class="badge"><code class="fileref">agent.py:1954</code></span>
+    <span class="badge badge--model">gpt-4.1</span>
+    <span class="badge badge--model">gpt-4o-mini</span>
+    <span class="badge badge--concept">LangGraph StateGraph</span>
+    <span class="badge badge--warn">background learning detaches</span>
+  </div>
+</div>
+
+<section id="overview">
+  <h2 id="overview-h">Overview</h2>
+  <div class="summary">
+    <p>A single request flows from <code>main.py</code>'s <code>POST /api/chat</code> into <code>agent_connector.get_quarq_response</code>, which builds an <a href="#concepts">AgentState</a> TypedDict and calls <code>app.ainvoke</code> on a compiled <a href="architecture.html#overview">LangGraph StateGraph</a>. The graph runs three nodes in series &mdash; <strong>retrieve_memories_node</strong> (HyDE query generation + concurrent hybrid vector/keyword search), <strong>route_tools_node</strong> (skill selection, skipped for benchmark), and <strong>generate_response_node</strong> (gpt-4.1 generation with an optional ReAct tool loop and a <a href="self-correcting-retrieval.html#overview">REQUIRED_DATA</a> self-correction fallback) &mdash; then returns to <code>END</code> immediately. Just before returning, <code>generate_response_node</code> fires <a href="learning-pipeline.html#overview">background learning</a> as a detached <code>asyncio</code> task and hands <code>(response, metrics, contexts)</code> back up to the caller.</p>
+  </div>
+  <p>The crucial structural fact: the interactive path is a flat three-hop chain. The dedicated <code>update_memories</code> node and the <code>route_after_generation</code> conditional edge are wired in source but <strong>commented out</strong>, so durable learning never runs as a graph node &mdash; it is launched from inside generation and detached.</p>
+  <pre class="mermaid">flowchart LR
+  C[POST /api/chat] --&gt; G[get_quarq_response]
+  G --&gt; S[builds AgentState]
+  S --&gt; A[app.ainvoke]
+  A --&gt; R[retrieve_memories]
+  R --&gt; T[route_tools]
+  T --&gt; N[generate_response]
+  N --&gt; E[END]
+  E --&gt; G
+  N -.fire-and-forget.-&gt; L[background learning]
+  L -.persists.-&gt; DB[(FAISS DBs)]
+  R -.searches.-&gt; DB</pre>
+  <div class="callout callout--note">
+    <p class="callout__title">Where this sits in the wiki</p>
+    <p>This page traces the <em>runtime path</em> of one request. The static graph topology lives in <a href="architecture.html#overview">Architecture</a>; the individual stages are owned by <a href="retrieval-pipeline.html#overview">Retrieval Pipeline</a>, <a href="generation.html#overview">Generation &amp; ReAct</a>, and <a href="learning-pipeline.html#overview">Learning Pipeline</a>.</p>
+  </div>
+</section>
+
+<section id="concepts">
+  <h2 id="concepts-h">Key Concepts</h2>
+  <dl class="deflist">
+    <dt>AgentState</dt>
+    <dd>The TypedDict (<code class="fileref">agent.py:1497</code>) threaded through every graph node; holds <code>user_prompt</code>, <code>chat_history</code>, the three memory contexts (semantic / episodic / procedural), <code>hyde_queries</code>, <code>selected_skills</code>, <code>skill_markdown</code>, <code>final_response</code>, <code>skip_learning</code>, <code>user_id</code>, <code>channel_type</code>, <code>metrics</code>, and <code>current_date</code>. Each node returns a partial dict that LangGraph merges into it.</dd>
+    <dt>app.ainvoke</dt>
+    <dd>The compiled LangGraph entrypoint (<code class="fileref">agent.py:3527</code>, <code>app = workflow.compile()</code>) invoked by <code>agent_connector</code> with the initial state; runs <code>START &rarr; retrieve_memories &rarr; route_tools &rarr; generate_response &rarr; END</code> and returns the final merged state.</dd>
+    <dt>HyDE query generation</dt>
+    <dd>In <code>retrieve_memories_node</code>, <span class="badge badge--model">gpt-4o-mini</span> (<code>retrieval_llm</code>) turns the prompt plus the last-5-turn history into a JSON of vector queries, keywords, and a <code>search_mode</code> (<code>standard</code> | <code>deep</code>) that sets the similarity threshold (0.38 standard / 0.28 deep, <code class="fileref">agent.py:1744</code>). Owned by <a href="retrieval-pipeline.html#concepts">Retrieval Pipeline</a>.</dd>
+    <dt>REQUIRED_DATA fallback</dt>
+    <dd>A self-correcting retrieval pass: if <code>generate_response_node</code>'s first JSON output contains the flag <code>REQUIRED_DATA</code> plus <code>hyde_queries</code>, the node runs a second targeted search at threshold 0.28 (<code class="fileref">agent.py:2420</code>), merges new + old context, and re-invokes gpt-4.1 with a CRITICAL OVERRIDE that forbids triggering <code>REQUIRED_DATA</code> again. See <a href="self-correcting-retrieval.html#overview">Self-Correcting Retrieval</a>.</dd>
+    <dt>ReAct loop</dt>
+    <dd>When <code>route_tools</code> selected skills, <code>generate_response</code> binds tools to gpt-4.1 and loops up to <code>MAX_ITERATIONS=5</code> (<code class="fileref">agent.py:2286</code>), executing tool calls and appending <code>ToolMessage</code>s until the LLM returns no tool calls; on hitting the cap it forces a final text generation with the plain <code>gen_llm</code>. See <a href="generation.html#concepts">Generation &amp; ReAct</a>.</dd>
+    <dt>Background learning (fire-and-forget)</dt>
+    <dd><code>generate_response_node</code> creates an <code>asyncio</code> task wrapping <code>background_memory_update</code> (<code class="fileref">agent.py:2651</code>), gated by <code>LEARNING_SEMAPHORE</code> (max 4 concurrent), tracked in <code>PENDING_LEARNING_TASKS</code>, and self-removed via <code>add_done_callback</code>. It runs <em>after</em> the node returns, so the user does not wait for memory writes.</dd>
+    <dt>[STORED_AT][ID] memory line</dt>
+    <dd>Every retrieved memory/rule is formatted as <code>[STORED_AT: &lt;ts&gt;] [ID: &lt;uuid&gt;] &lt;content&gt;</code> (<code>_format_memory</code>, <code class="fileref">agent.py:1035</code>). IDs drive deduplication during retrieval; <code>format_memory_context_for_prompt</code> (<code class="fileref">agent.py:1428</code>) strips STORED_AT (and ID unless <code>keep_ids</code>) and relabels lines as &ldquo;Memory N - newest/oldest&rdquo; for the generation prompt.</dd>
+    <dt>Benchmark sync barrier</dt>
+    <dd>When <code>skip_learning</code> is True and <code>PENDING_LEARNING_TASKS</code> is non-empty, <code>retrieve_memories_node</code> awaits all in-flight background learning tasks before retrieving (<code class="fileref">agent.py:1522</code>), guaranteeing the DB reflects prior turns before a <a href="benchmarks.html#overview">benchmark</a> question is answered.</dd>
+    <dt>metrics bucket</dt>
+    <dd>A dict carried in state and incrementally updated by each node: retrieve writes <code>retrieval_in/out</code>, generate writes <code>generation_in/out</code>; token counts come from <code>get_token_metrics</code> on each LLM response. Returned to the caller as the second tuple element.</dd>
+  </dl>
+</section>
+
+<section id="implementation">
+  <h2 id="implementation-h">Implementation Highlights</h2>
+
+  <h3 id="entry-point">Entry point builds AgentState and unwraps the result tuple</h3>
+  <p><code>agent_connector.get_quarq_response</code> is the single integration gateway; external callers never import <code>agent.py</code> directly. It literally constructs the <code>AgentState</code> dict, awaits <code>app.ainvoke</code>, then extracts the three memory contexts and returns <code>(final_response, metrics, contexts)</code>. A broad <code>try/except</code> returns a graceful apology string with empty dicts if the graph throws.</p>
+  <pre><code class="language-python">final_state = await app.ainvoke(initial_state)
+
+# EXTRACT RETRIEVED MEMORY CONTEXT
+contexts = {
+    "semantic": final_state.get("semantic_context", ""),
+    "episodic": final_state.get("episodic_context", ""),
+    "procedural": final_state.get("procedural_context", "")
+}
+
+return final_state["final_response"], final_state.get("metrics", {}), contexts</code></pre>
+  <p class="caption">The whole graph invocation and result unpacking &mdash; <code class="fileref">agent_connector.py:57</code></p>
+
+  <h3 id="graph-wiring">The compiled graph is a flat 3-node chain to END</h3>
+  <p>The <code>StateGraph</code> wires <code>retrieve_memories &rarr; route_tools &rarr; generate_response &rarr; END</code>. Crucially, the <code>update_memories</code> node, the <code>route_after_generation</code> conditional edge, and the <code>update_memories &rarr; END</code> edge are all present in source but <strong>commented out</strong>. <code>generate_response</code> returns to the user instantly; durable learning is launched separately from inside that node.</p>
+  <pre><code class="language-python">workflow = StateGraph(AgentState)
+workflow.add_node("retrieve_memories", retrieve_memories_node)
+workflow.add_node("route_tools", route_tools_node)  # NEW
+workflow.add_node("generate_response", generate_response_node)
+# workflow.add_node("update_memories", update_memories_node)
+
+workflow.add_edge(START, "retrieve_memories")
+workflow.add_edge("retrieve_memories", "route_tools")  # NEW PATH
+workflow.add_edge("route_tools", "generate_response")  # NEW PATH
+# workflow.add_conditional_edges("generate_response", route_after_generation)
+# workflow.add_edge("update_memories", END)
+workflow.add_edge("generate_response", END)  # 🚀 Returns to the user instantly!
+
+app = workflow.compile()</code></pre>
+  <p class="caption">Graph wiring; note the commented learning edges &mdash; <code class="fileref">agent.py:3514</code></p>
+
+  <h3 id="retrieval-stage">Retrieval: HyDE &rarr; concurrent hybrid search &rarr; dedup &rarr; recency sort</h3>
+  <p><code>retrieve_memories_node</code> calls gpt-4o-mini to produce <code>vector_queries</code> + keywords + <code>search_mode</code>, picks a dynamic threshold (0.28 deep / 0.38 standard), then fires ALL semantic and episodic vector searches (<code>top_k=20</code>) plus keyword searches (<code>top_k=15</code>) concurrently via <code>asyncio.gather</code>. Results are deduplicated by the <code>[ID: uuid]</code> in each line, recency-sorted (max 70 lines), and procedural rules are tag-routed by a second gpt-4o-mini call. It writes <code>semantic/episodic/procedural_context</code>, <code>hyde_queries</code>, and retrieval token metrics.</p>
+  <pre><code class="language-python">current_threshold = 0.28 if search_mode == "deep" else 0.38
+
+# 🛠️ CHANGED: CONCURRENT SEARCH FOR ALL QUERIES USING DYNAMIC THRESHOLD
+semantic_tasks = [semantic_db.search(sq, top_k=20, threshold=current_threshold) for sq in search_queries]
+episodic_tasks = [episodic_db.search(sq, top_k=20, threshold=current_threshold) for sq in search_queries]
+
+if keywords:
+    # Add the Keyword Search tasks to the concurrent pool
+    semantic_tasks.append(semantic_db.keyword_search(keywords, top_k=15))
+    episodic_tasks.append(episodic_db.keyword_search(keywords, top_k=15))
+
+all_semantic_results = await asyncio.gather(*semantic_tasks)</code></pre>
+  <p class="caption">Dynamic threshold and concurrent hybrid retrieval &mdash; <code class="fileref">agent.py:1744</code></p>
+
+  <h3 id="tool-routing">Tool routing is conditional and short-circuited</h3>
+  <p><code>route_tools_node</code> returns empty skills (no LLM call) for <code>channel_type == "benchmark"</code> or for memory-ingestion prompts. Otherwise it asks <code>tool_manager.select_skills</code> with the prompt, last-4-turn history, and a compiled <code>memory_context</code>, then loads each selected skill's markdown. It writes <code>selected_skills</code> and <code>skill_markdown</code> into state, which <code>generate_response</code> uses to bind tools and append <code>[ACTIVE SKILL INSTRUCTIONS]</code>. See <a href="tool-system.html#overview">Tool System &amp; Skills</a>.</p>
+  <pre><code class="language-python">if state.get("channel_type") == "benchmark":
+    print("--- Tool Routing: Skipped (Benchmark Mode) ---")
+    return {"selected_skills": [], "skill_markdown": ""}
+
+if is_memory_ingestion_prompt(state["user_prompt"]):
+    print("--- Tool Routing: Skipped (Memory Ingestion Mode) ---")
+    return {"selected_skills": [], "skill_markdown": ""}</code></pre>
+  <p class="caption">Two early-exit guards in the tool router &mdash; <code class="fileref">agent.py:1907</code></p>
+
+  <h3 id="generation-stage">Generation: format context, optional ReAct, parse JSON, maybe self-correct</h3>
+  <p><code>generate_response_node</code> formats the three contexts for the prompt (stripping STORED_AT/ID, adding &ldquo;Memory N - newest/oldest&rdquo; labels), builds a long grounding/temporal system + user prompt, then either: skips the LLM for memory-ingestion (returns <code>MEMORY_INGESTION_ACK</code>), runs the bounded ReAct loop if skills are selected, or does a single gpt-4.1 call. It parses the trailing JSON <code>{agent_response, flags, hyde_queries}</code> via <code>extract_json_block</code>.</p>
+  <pre><code class="language-python">messages = (
+    [SystemMessage(content=system_instruction)]
+    + list(state["chat_history"])
+    + [HumanMessage(content=final_user_prompt)]
+)</code></pre>
+  <p class="caption">How generation assembles its message list &mdash; <code class="fileref">agent.py:2254</code></p>
+
+  <h3 id="required-data-stage">REQUIRED_DATA self-correction merges old + new context</h3>
+  <p>If the parsed flags include <code>REQUIRED_DATA</code>, <code>dynamic_queries</code> (LLM <code>hyde_queries</code> plus target nouns mined from the <code>&lt;thinking&gt;</code> block) drive a second concurrent search at threshold 0.28. The fallback deduplicator is fed <strong>both</strong> the new results AND the prior context (<code>sem_ctx_to_save</code> / <code>epi_ctx_to_save</code>) so nothing is lost, then gpt-4.1 is re-invoked with a CRITICAL OVERRIDE forbidding a second <code>REQUIRED_DATA</code>. The expanded contexts are saved back into state and into learning.</p>
+  <pre><code class="language-python">fb_sem_tasks = [semantic_db.search(sq, top_k=20, threshold=0.28) for sq in dynamic_queries]
+fb_epi_tasks = [episodic_db.search(sq, top_k=20, threshold=0.28) for sq in dynamic_queries]
+
+fb_sem_results = await asyncio.gather(*fb_sem_tasks)
+fb_epi_results = await asyncio.gather(*fb_epi_tasks)
+
+# 🛠️ FIXED: Pass both the new results AND the old context into the deduplicator!
+combined_sem = fallback_dedupe(fb_sem_results + [sem_ctx_to_save])
+combined_epi = fallback_dedupe(fb_epi_results + [epi_ctx_to_save])</code></pre>
+  <p class="caption">Second-pass targeted retrieval, old context re-merged &mdash; <code class="fileref">agent.py:2420</code></p>
+
+  <h3 id="background-learning">Background learning detaches right before the node returns</h3>
+  <p>Unless <code>skip_learning</code> is set, the node wraps <code>background_memory_update</code> in <code>bounded_learning</code> (acquires <code>LEARNING_SEMAPHORE</code>, max 4), spawns it with <code>asyncio.create_task</code>, adds it to <code>PENDING_LEARNING_TASKS</code>, and registers a done-callback to discard it. This is fire-and-forget: the node immediately returns <code>final_response</code> + metrics + the (possibly fallback-expanded) contexts. The detached task writes semantic / episodic / broad-episodic / procedural memories to the <a href="vector-store.html#overview">FAISS-backed DBs</a>.</p>
+  <pre><code class="language-python"># Define a safe wrapper that respects the 4-task limit
+async def bounded_learning():
+    async with LEARNING_SEMAPHORE:
+        await background_memory_update(
+            state["user_prompt"],
+            final_output,
+            sem_ctx_to_save,  # 🛠️ Pass updated Semantic context here
+            epi_ctx_to_save,  # 🛠️ Pass updated Episodic context here
+            state.get("procedural_context", ""),
+            state.get("current_date")
+        )
+
+# Fire-and-forget, but track it in the global set
+task = asyncio.create_task(bounded_learning())
+PENDING_LEARNING_TASKS.add(task)
+task.add_done_callback(PENDING_LEARNING_TASKS.discard)</code></pre>
+  <p class="caption">Fire-and-forget learning task creation &mdash; <code class="fileref">agent.py:2639</code></p>
+
+  <h3 id="node-io">Per-node state read/write table</h3>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Node</th><th>Reads from state</th><th>Writes to state</th><th>LLM calls</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>retrieve_memories</code><br><code class="fileref">agent.py:1517</code></td>
+          <td><code>user_prompt</code>, <code>chat_history</code>[-5:], <code>skip_learning</code>, <code>current_date</code></td>
+          <td><code>semantic/episodic/procedural_context</code>, <code>hyde_queries</code>, <code>metrics</code></td>
+          <td>gpt-4o-mini (HyDE), gpt-4o-mini (tag routing)</td>
+        </tr>
+        <tr>
+          <td><code>route_tools</code><br><code class="fileref">agent.py:1902</code></td>
+          <td><code>channel_type</code>, <code>user_prompt</code>, <code>chat_history</code>[-4:], the three contexts</td>
+          <td><code>selected_skills</code>, <code>skill_markdown</code></td>
+          <td>tool router (skipped for benchmark / ingestion)</td>
+        </tr>
+        <tr>
+          <td><code>generate_response</code><br><code class="fileref">agent.py:1954</code></td>
+          <td>contexts, <code>chat_history</code>, <code>selected_skills</code>, <code>skill_markdown</code>, <code>skip_learning</code></td>
+          <td><code>final_response</code>, <code>metrics</code>, expanded <code>semantic/episodic_context</code></td>
+          <td>gpt-4.1 (+ ReAct &times;&le;5, + fallback)</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="deep">
+  <h2 id="deep-h">Deep Dive &amp; Edge Cases</h2>
+
+  <details>
+    <summary>Model and threshold reference</summary>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Use</th><th>Model</th><th>Where</th></tr></thead>
+        <tbody>
+          <tr><td>HyDE + procedural tag routing</td><td><span class="badge badge--model">gpt-4o-mini</span> (<code>retrieval_llm</code>)</td><td><code class="fileref">agent.py:58</code></td></tr>
+          <tr><td>Generation / ReAct / fallback</td><td><span class="badge badge--model">gpt-4.1</span> (<code>gen_llm</code>)</td><td><code class="fileref">agent.py:67</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Parameter</th><th>Standard</th><th>Deep / fallback</th></tr></thead>
+        <tbody>
+          <tr><td>Vector similarity threshold</td><td>0.38</td><td>0.28</td></tr>
+          <tr><td>Vector <code>top_k</code></td><td>20</td><td>20</td></tr>
+          <tr><td>Keyword <code>top_k</code></td><td>15</td><td>15</td></tr>
+          <tr><td>Recency sort cap (lines)</td><td>70</td><td>70</td></tr>
+          <tr><td>ReAct cap</td><td colspan="2"><code>MAX_ITERATIONS = 5</code></td></tr>
+          <tr><td>Concurrent learning tasks</td><td colspan="2"><code>LEARNING_SEMAPHORE = Semaphore(4)</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </details>
+
+  <details>
+    <summary>What happens when the ReAct loop hits the cap</summary>
+    <p>On reaching <code>MAX_ITERATIONS</code>, the loop appends a system instruction and calls the <em>un-bound</em> <code>gen_llm</code> so the model is forced to emit text rather than yet another tool call.</p>
+    <pre><code class="language-python">if iteration == MAX_ITERATIONS:
+    print(
+        "⚠️ ReAct loop reached maximum iterations. Forcing final text generation."
+    )
+    # Unbind tools by using the plain `llm` so it is FORCED to output text
+    messages.append(
+        SystemMessage(
+            content="SYSTEM INSTRUCTION: You have reached the maximum allowed tool execution limit. ..."
+        )
+    )
+    final_response = await gen_llm.ainvoke(messages)</code></pre>
+    <p class="caption"><code class="fileref">agent.py:2350</code></p>
+  </details>
+
+  <details>
+    <summary>The benchmark sync barrier (skip_learning at the front of the graph)</summary>
+    <p>Before any retrieval, if <code>skip_learning</code> is set and there are pending learning tasks, the node blocks on all of them so the FAISS DB reflects prior turns. This is the determinism mechanism behind <a href="benchmarks.html#overview">LongMemEval</a> ingestion.</p>
+    <pre><code class="language-python">global PENDING_LEARNING_TASKS
+if state.get("skip_learning", False) and PENDING_LEARNING_TASKS:
+    print(
+        f"⏳ [Benchmark Sync] Waiting for {len(PENDING_LEARNING_TASKS)} background chunks to finish saving to DB..."
+    )
+    await asyncio.gather(*PENDING_LEARNING_TASKS, return_exceptions=True)
+    print("✅ [Benchmark Sync] All memories saved. Proceeding with retrieval.")</code></pre>
+    <p class="caption"><code class="fileref">agent.py:1522</code></p>
+  </details>
+
+  <details>
+    <summary>Memory ingestion short-circuit</summary>
+    <p>For memory-ingestion prompts, generation never calls the LLM &mdash; it fabricates an <code>AIMessage</code> with <code>MEMORY_INGESTION_ACK</code> and empty flags, so the request is effectively a write-only turn that still triggers background learning. <code>route_tools</code> also skips skill selection for these prompts (<code class="fileref">agent.py:1911</code>).</p>
+  </details>
+
+  <details>
+    <summary>The dead synchronous learning path</summary>
+    <p><code>update_memories_node</code> (<code class="fileref">agent.py:3374</code>) and <code>route_after_generation</code> (<code class="fileref">agent.py:3510</code>) are fully implemented foreground-learning code, but their graph edges are commented out (<code class="fileref">agent.py:3523</code>). They are not part of the live request path; treat them as historical. The architectural story behind this shift is on <a href="evolution.html#overview">Agent Evolution</a>.</p>
+  </details>
+</section>
+
+<section id="gotchas">
+  <h2 id="gotchas-h">Insights &amp; Gotchas</h2>
+
+  <div class="callout callout--surprise">
+    <p class="callout__title">The 'update_memories' node never runs in the live graph</p>
+    <p><code>update_memories_node</code> (<code class="fileref">agent.py:3374</code>) and <code>route_after_generation</code> (<code class="fileref">agent.py:3510</code>) are fully implemented but their graph edges are commented out (<code class="fileref">agent.py:3523</code>). The synchronous foreground learning path is dead code; all real learning happens via the background task fired inside <code>generate_response_node</code>. Documenting <code>update_memories</code> as part of the live request path would be wrong.</p>
+  </div>
+
+  <div class="callout callout--gotcha">
+    <p class="callout__title">skip_learning has two distinct effects, in two different nodes</p>
+    <p><code>skip_learning=True</code> both (a) suppresses the background learning task at the end of <code>generate_response_node</code> (<code class="fileref">agent.py:2635</code>) and (b) turns <code>retrieve_memories_node</code> into a sync barrier that awaits all <code>PENDING_LEARNING_TASKS</code> before retrieving (<code class="fileref">agent.py:1522</code>). So a &ldquo;skip learning&rdquo; request can still <em>block</em> on prior turns' learning finishing &mdash; it is the benchmark-determinism mechanism, not just a no-op.</p>
+  </div>
+
+  <div class="callout callout--warning">
+    <p class="callout__title">Background tasks can outlive the HTTP response and be lost on shutdown</p>
+    <p>Because learning is <code>asyncio.create_task</code> fire-and-forget, <code>get_quarq_response</code> returns before memory is persisted. In a real request, nothing in <code>main.py</code> awaits <code>PENDING_LEARNING_TASKS</code>; only <code>wait_for_pending_learning_before_wipe</code> (<code class="fileref">agent.py:1361</code>) and the benchmark barrier do. A process exit between response and task completion drops that turn's learning.</p>
+  </div>
+
+  <div class="callout callout--insight">
+    <p class="callout__title">Latency is dominated by serial LLM hops, mitigated by intra-node concurrency</p>
+    <p>Per request the critical path is up to 5 sequential gpt-4.1 / gpt-4o-mini calls: HyDE (4o-mini) &rarr; procedural tag routing (4o-mini) &rarr; generation (4.1) &rarr; optional ReAct iterations (4.1 &times; up to 5) &rarr; optional REQUIRED_DATA fallback (4.1). Within a node, all vector + keyword searches run concurrently via <code>asyncio.gather</code> (<code class="fileref">agent.py:1761</code>), and learning is moved off the critical path entirely.</p>
+  </div>
+
+  <div class="callout callout--design">
+    <p class="callout__title">Dedup and recency sorting both depend on the [ID]/[STORED_AT] line tags</p>
+    <p>Retrieval merges many search result blocks by regex-extracting the 36-char UUID from <code>[ID: ...]</code> (<code class="fileref">agent.py:1772</code>); recency sort parses the <code>[STORED_AT: YYYY-MM-DD HH:MM:SS]</code> timestamp. If a memory line lacks these tags it silently won't dedup or sort correctly. <code>format_memory_context_for_prompt</code> then strips both before the LLM sees them (<code class="fileref">agent.py:1428</code>).</p>
+  </div>
+
+  <div class="callout callout--gotcha">
+    <p class="callout__title">main.py always sends channel_type='web' and empty chat_history</p>
+    <p>The single-tenant FastAPI worker passes <code>chat_history=[]</code> and <code>channel_type</code> defaults to <code>"web"</code> (<code>ChatRequest</code>, <code class="fileref">main.py:41</code>). So in the deployed path the ReAct tool loop <em>can</em> run (web &ne; benchmark), but there is never prior in-graph conversation history &mdash; continuity comes solely from retrieved memory, not <code>chat_history</code>.</p>
+  </div>
+
+  <div class="callout callout--tip">
+    <p class="callout__title">REQUIRED_DATA can only fire once per request</p>
+    <p>The fallback re-prompt injects a CRITICAL OVERRIDE that forbids the model from emitting <code>REQUIRED_DATA</code> again (<code class="fileref">agent.py:2459</code>), and the fallback JSON parse only reads <code>agent_response</code>, ignoring any new flags. So self-correcting retrieval is strictly single-shot; if the second pass still lacks data the model is instructed to say so rather than loop.</p>
+  </div>
+</section>
+
+<section id="related">
+  <h2 id="related-h">Related</h2>
+  <div class="relbox">
+    <div>
+      <h4>Uses</h4>
+      <ul>
+        <li><a href="retrieval-pipeline.html#overview">Retrieval Pipeline</a> &mdash; HyDE + hybrid search inside the retrieve node</li>
+        <li><a href="generation.html#overview">Generation &amp; ReAct</a> &mdash; the generate node and tool loop</li>
+        <li><a href="self-correcting-retrieval.html#overview">Self-Correcting Retrieval</a> &mdash; REQUIRED_DATA fallback</li>
+        <li><a href="learning-pipeline.html#overview">Learning Pipeline</a> &mdash; the detached background task</li>
+        <li><a href="vector-store.html#overview">Vector Store (FAISS)</a> &mdash; the DBs searched and persisted to</li>
+      </ul>
+    </div>
+    <div>
+      <h4>Used by</h4>
+      <ul>
+        <li><a href="api-deployment.html#overview">API &amp; Deployment</a> &mdash; <code>POST /api/chat</code> and the connector gateway</li>
+        <li><a href="benchmarks.html#overview">Benchmarks &amp; Eval</a> &mdash; drives the lifecycle with <code>skip_learning</code></li>
+        <li><a href="architecture.html#overview">Architecture</a> &mdash; the static graph this page animates</li>
+      </ul>
+    </div>
+    <div>
+      <h4>See also</h4>
+      <ul>
+        <li><a href="memory-system.html#overview">Memory System</a> &mdash; the three context layers carried in state</li>
+        <li><a href="tool-system.html#overview">Tool System &amp; Skills</a> &mdash; what route_tools selects</li>
+        <li><a href="evolution.html#overview">Agent Evolution</a> &mdash; why update_memories became dead code</li>
+        <li><a href="surprises.html#overview">Surprises &amp; Gotchas</a> &mdash; more sharp edges</li>
+        <li><a href="glossary.html#overview">Glossary &amp; Concepts</a></li>
+      </ul>
+    </div>
+  </div>
+  <div class="pill-links">
+    <a href="architecture.html#concepts">StateGraph nodes</a>
+    <a href="retrieval-pipeline.html#implementation">Hybrid search</a>
+    <a href="self-correcting-retrieval.html#concepts">REQUIRED_DATA</a>
+    <a href="learning-pipeline.html#deep">Background consolidation</a>
+    <a href="api-deployment.html#implementation">Connector gateway</a>
+  </div>
+</section>
+    </main>
+    <nav id="toc"></nav>
+  </div></div>
+  <footer class="page-footer"></footer>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

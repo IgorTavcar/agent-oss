@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Benchmarks & Eval · Quarq Agent Wiki</title>
+<meta name="description" content="Quarq's eval harness runs the 500-question LongMemEval-S benchmark by ingesting each question's haystack sessions as 8-message chunks (learning enable">
+<meta name="generator" content="quarq-wiki">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"TechArticle","headline":"Benchmarks & Eval - Quarq Agent","description":"Quarq's eval harness runs the 500-question LongMemEval-S benchmark by ingesting each question's haystack sessions as 8-message chunks (learning enable","about":"Quarq Agent codebase","isPartOf":{"@type":"WebSite","name":"Quarq Agent Wiki"},"keywords":"LongMemEval-S, haystack chunking, memory ingestion turn, background learning + benchmark sync, binary_judge, round-robin sharding, isolated AGENT_ID / FAISS folder, checkpoint + resume"}
+</script>
+</head>
+<body data-page="benchmarks">
+<div class="scrim"></div>
+<aside id="sidebar"></aside>
+<div class="page">
+  <header id="topbar">
+    <button id="menu-toggle" aria-label="Toggle navigation">&#9776;</button>
+    <nav id="breadcrumb"></nav>
+    <div id="search-box">
+      <input id="search-input" type="search" placeholder="Search the wiki...  (press /)" autocomplete="off" spellcheck="false">
+      <div id="search-results"></div>
+    </div>
+    <button id="theme-toggle" aria-label="Toggle theme">&#9728;&#65039;</button>
+  </header>
+  <div class="content"><div class="content-grid">
+    <main class="content-inner">
+<div class="page-title-wrap">
+  <div class="eyebrow">Operations</div>
+  <h1>Benchmarks &amp; Eval</h1>
+  <p class="lead">How Quarq feeds, learns, asks, and gpt-5-judges its way to 98.2% on LongMemEval-S &mdash; serially, in parallel, or on a deterministic sample.</p>
+  <div class="tag-row">
+    <span class="badge"><code class="fileref">run_dataset_evals.py</code></span>
+    <span class="badge"><code class="fileref">run_dataset_evals_parallel.py</code></span>
+    <span class="badge badge--model">gpt-5 judge</span>
+    <span class="badge badge--concept">LongMemEval-S</span>
+    <span class="badge badge--warn">~$2,500 / full run</span>
+    <span class="badge badge--type">98.2% local</span>
+  </div>
+</div>
+
+<section id="overview">
+  <h2 id="overview-h">Overview</h2>
+  <div class="summary">
+    <p>Quarq's eval harness runs the 500-question <strong>LongMemEval-S</strong> benchmark. For each question it ingests that question's haystack sessions as 8-message chunks <em>with learning enabled</em>, waits for fire-and-forget background learning to drain, then asks the actual question <em>with learning disabled</em> and grades the answer YES/NO with a strict <span class="badge badge--model">gpt-5</span> binary judge. Three runners exist: a serial checkpointed runner, a process-based parallel sharder that gives each worker an isolated <code>AGENT_ID</code> (hence an isolated FAISS folder), and a deterministic sample runner for prompt regression. A full run has cost about <strong>$2,500</strong> (~$5/question); the checked-in report shows <strong>98.2% local accuracy (491/500)</strong>.</p>
+  </div>
+  <p>The core insight: the haystack is not replayed as fake chat history. Instead each chunk is wrapped in a "Review and remember..." <a href="#concepts">ingestion turn</a> that routes the content straight through the production <a href="learning-pipeline.html#overview">learning pipeline</a> into the <a href="vector-store.html#overview">FAISS vector store</a> &mdash; skipping the answer LLM entirely &mdash; so the final question exercises the same <a href="retrieval-pipeline.html#overview">retrieval path</a> a real user would.</p>
+  <pre class="mermaid">flowchart LR
+  DS[LongMemEval-S] --&gt; CH[chunk_history 8-msg]
+  CH --&gt; FEED[feed_memory_chunks learn=ON]
+  FEED --&gt; ING[ingestion turn]
+  ING --&gt; BG[background learning]
+  BG --&gt; FA[per-AGENT_ID FAISS]
+  FA --&gt; Q[final question learn=OFF]
+  Q --&gt; J[gpt-5 binary_judge]
+  J --&gt; R[results.json]</pre>
+  <div class="stat-grid">
+    <div class="stat"><div class="stat__num">500</div><div class="stat__label">questions in LongMemEval-S</div></div>
+    <div class="stat"><div class="stat__num">98.2%</div><div class="stat__label">local accuracy (491/500)</div></div>
+    <div class="stat"><div class="stat__num">~83.6</div><div class="stat__label">chunks fed per question</div></div>
+    <div class="stat"><div class="stat__num">~$2,500</div><div class="stat__label">cost of a full run</div></div>
+  </div>
+</section>
+
+<section id="concepts">
+  <h2 id="concepts-h">Key Concepts</h2>
+  <dl class="deflist">
+    <dt>LongMemEval-S</dt>
+    <dd>The 500-question long-term-memory benchmark Quarq targets. The cleaned dataset (<code>longmemeval_s_cleaned.json</code>) is auto-downloaded from HuggingFace (<code>xiaowu0162/longmemeval-cleaned</code>) on first run. Each item carries <code>haystack_sessions</code>, <code>haystack_dates</code>, <code>haystack_session_ids</code>, a <code>question</code>, an <code>answer</code>, a <code>question_date</code>, and a <code>question_type</code>.</dd>
+    <dt>Haystack chunking</dt>
+    <dd><code>chunk_history()</code> flattens each session's messages into <code>role: content</code> lines and emits a chunk every <code>chunk_size=8</code> messages, tagging each chunk with the session's date, <code>session_id</code> and <code>session_idx</code>. About 83.6 chunks/question, ~41,813 chunks across the dataset.</dd>
+    <dt>Memory ingestion turn</dt>
+    <dd>A feed prompt prefixed with <em>"Review and remember this conversation history:"</em>. <code>is_memory_ingestion_prompt()</code> (<code class="fileref">agent.py:248</code>) detects it; the agent skips tool routing and the generation LLM, returns the fixed ack <em>"Yes, I have reviewed and remembered everything."</em>, and learns from the unwrapped payload instead of answering.</dd>
+    <dt>Background learning + benchmark sync</dt>
+    <dd>After each non-<code>skip_learning</code> turn the generation node fires a fire-and-forget <code>asyncio</code> task (bounded by <code>LEARNING_SEMAPHORE=4</code>) tracked in <code>PENDING_LEARNING_TASKS</code>. Before the final (<code>skip_learning=True</code>) question, <code>retrieve_memories_node</code> awaits all pending tasks so every chunk is persisted before retrieval. See <a href="learning-pipeline.html#concepts">Learning Pipeline</a>.</dd>
+    <dt>binary_judge</dt>
+    <dd>An async LLM grader (<span class="badge badge--model">gpt-5</span>, <code>temperature=0</code>, <code>reasoning_effort="medium"</code>) that returns exactly <code>YES</code> or <code>NO</code> under 12 rules prioritizing exact recall of the memory fact and honoring abstention/contradiction/numeric rules; non-conforming output is regex-salvaged, defaulting to <code>NO</code>.</dd>
+    <dt>Round-robin sharding</dt>
+    <dd><code>split_round_robin(remaining, N) = [items[i::N] ...]</code> interleaves the remaining questions across <code>EVAL_WORKERS</code> subprocesses, each launched via <code>subprocess.Popen</code> with its own <code>EVAL_WORKER_ID</code>, <code>EVAL_SHARD_PATH</code> and <code>AGENT_ID</code> env vars.</dd>
+    <dt>Isolated AGENT_ID / FAISS folder</dt>
+    <dd>Each worker gets <code>AGENT_ID</code> = <code>&lt;BASE&gt;_eval_worker_&lt;id&gt;</code>. <code>agent.py</code> derives <code>LOCAL_AGENT_MEMORY_DIR = local_memory/&lt;sanitized AGENT_ID&gt;/</code>, so workers never collide in their FAISS index/store files and can learn + evaluate concurrently. See <a href="vector-store.html#implementation">Vector Store</a>.</dd>
+    <dt>Checkpoint + resume</dt>
+    <dd><code>eval_checkpoint.json</code> stores <code>{question_id, last_chunk_index}</code> after each fed chunk; completed <code>question_id</code>s are read back from the result JSON(s). On restart, a question already in results is skipped, and an interrupted question resumes feeding from <code>last_chunk_index + 1</code>.</dd>
+    <dt>Deterministic sample</dt>
+    <dd><code>run_dataset_evals_sample.py</code> uses <code>random.Random(SAMPLE_SEED)</code> to sample <code>SAMPLE_SIZE</code> questions from the first <code>SAMPLE_SOURCE_LIMIT</code>, writes a reproducible manifest, runs through the parallel evaluator, and prints a YES/NO regression summary.</dd>
+  </dl>
+</section>
+
+<section id="implementation">
+  <h2 id="implementation-h">Implementation Highlights</h2>
+
+  <h3 id="three-runners">Three runners, one feed/judge core</h3>
+  <p>The serial and parallel runners carry byte-identical <code>chunk_history</code>, <code>binary_judge</code> and <code>feed_memory_chunks</code> implementations; the sample runner imports the parallel module as <code>base</code> and reconfigures its paths. Pick a runner by how you intend to run.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Runner</th><th>File</th><th>Parallelism</th><th>Wipe gate</th><th>Use for</th></tr></thead>
+      <tbody>
+        <tr><td>Serial</td><td><code class="fileref">run_dataset_evals.py</code></td><td>One process, sequential</td><td>Interactive <code>input()</code> y/n per new question</td><td>Single-question debugging</td></tr>
+        <tr><td>Parallel</td><td><code class="fileref">run_dataset_evals_parallel.py</code></td><td><code>EVAL_WORKERS</code> subprocesses, round-robin shards</td><td>Silent <code>await wipe_all_memories()</code></td><td>Full unattended runs</td></tr>
+        <tr><td>Sample</td><td><code class="fileref">run_dataset_evals_sample.py</code></td><td>Drives the parallel evaluator</td><td>Inherited from parallel</td><td>Deterministic prompt regression</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 id="chunk-history">chunk_history: 8-message windows tagged with simulated dates</h3>
+  <p>Sessions are flattened message-by-message; every <code>chunk_size=8</code> messages becomes one chunk carrying the session's haystack date and id (a trailing partial chunk is also flushed). The date is later passed as <code>current_date</code> so memory learning and retrieval anchor temporal facts to the simulated session time rather than wall-clock now &mdash; the foundation of Quarq's <a href="temporal-reasoning.html#overview">Temporal Truth Protocol</a>.</p>
+  <pre><code class="language-python">for msg in session:
+    role = msg.get("role", "unknown")
+    content = msg.get("content", "")
+    current_chunk.append(f"{role}: {content}")
+
+    if len(current_chunk) &gt;= chunk_size:
+        chunks.append(
+            {
+                "text": "\n".join(current_chunk),
+                "date": session_date,
+                "session_id": session_id,
+                "session_idx": session_idx,
+            }
+        )
+        current_chunk = []</code></pre>
+  <p class="caption"><code class="fileref">run_dataset_evals.py:147</code> &mdash; chunk_history emits a chunk every 8 messages</p>
+
+  <h3 id="feed-chunks">feed_memory_chunks: learning ON, ingestion prefix, per-chunk checkpoint</h3>
+  <p>Each chunk is wrapped in the "Review and remember this conversation history:" prefix and sent through <code>get_quarq_response</code> with <code>skip_learning=False</code>, <code>channel_type="benchmark"</code> and the chunk's date as <code>current_date</code>. After every chunk it saves the checkpoint and sleeps 1s (a gentle rate-limit pacing). The ingestion prefix is what triggers the agent's learn-but-don't-answer path.</p>
+  <pre><code class="language-python">prompt = f"Review and remember this conversation history:\n\n{chunk['text']}"
+
+await get_quarq_response(
+    user_prompt=prompt,
+    chat_history=[],
+    user_id=user_id,
+    channel_type="benchmark",
+    skip_learning=False,
+    current_date=chunk_date,
+)
+
+save_checkpoint(q_id, i)
+await asyncio.sleep(1)</code></pre>
+  <p class="caption"><code class="fileref">run_dataset_evals.py:314</code> &mdash; feeding one chunk with learning enabled</p>
+
+  <h3 id="ingestion-shortcircuit">Ingestion turns skip the generation LLM entirely</h3>
+  <p>When <code>is_memory_ingestion_prompt()</code> matches, tool routing is skipped and the generation node short-circuits: it returns a hardcoded ack instead of calling the answer LLM, so feeding costs are dominated by learning + embeddings, not generation. Benchmark mode (<code>channel_type == "benchmark"</code>) also disables tool routing outright.</p>
+  <pre><code class="language-python">is_memory_ingestion = is_memory_ingestion_prompt(state["user_prompt"])
+
+if is_memory_ingestion:
+    print("🧠 [Ingestion] Memory review prompt detected; skipping generation LLM.")
+    last_response = AIMessage(
+        content=json.dumps(
+            {
+                "agent_response": MEMORY_INGESTION_ACK,
+                "flags": [],
+                "hyde_queries": [],
+            }
+        )
+    )</code></pre>
+  <p class="caption"><code class="fileref">agent.py:2262</code> &mdash; ingestion short-circuit in the generation node</p>
+
+  <h3 id="benchmark-sync">Benchmark sync: drain background learning before the final question</h3>
+  <p>Because chunk learning is fire-and-forget (<code>asyncio.create_task</code> tracked in <code>PENDING_LEARNING_TASKS</code>, capped by <code>LEARNING_SEMAPHORE=4</code>), the final question (<code>skip_learning=True</code>) could race ahead of unsaved memories. <code>retrieve_memories_node</code> awaits all pending tasks first, guaranteeing every chunk is in FAISS before retrieval runs. This is the code behind the README step "Waits for background memories before final questions".</p>
+  <pre><code class="language-python">global PENDING_LEARNING_TASKS
+if state.get("skip_learning", False) and PENDING_LEARNING_TASKS:
+    print(
+        f"⏳ [Benchmark Sync] Waiting for {len(PENDING_LEARNING_TASKS)} background chunks to finish saving to DB..."
+    )
+    await asyncio.gather(*PENDING_LEARNING_TASKS, return_exceptions=True)
+    print("✅ [Benchmark Sync] All memories saved. Proceeding with retrieval.")</code></pre>
+  <p class="caption"><code class="fileref">agent.py:1522</code> &mdash; final-question gate that waits for learning</p>
+
+  <h3 id="binary-judge">binary_judge: strict gpt-5 grader with regex fallback</h3>
+  <p>A long 12-rule prompt asks gpt-5 to emit exactly <code>YES</code> or <code>NO</code>, prioritizing whether the memory fact was recalled (rule 1) and honoring abstention (rule 6), contradiction (rule 5), numeric (rule 8) and hallucination (rule 11) rules. The verdict is stripped, uppercased and matched; anything that isn't a clean <code>YES</code>/<code>NO</code> is regex-scanned, defaulting to <code>NO</code> on failure.</p>
+  <pre><code class="language-python">verdict = str(response.content).strip().upper()
+
+if verdict == "YES":
+    return "YES"
+
+if verdict == "NO":
+    return "NO"
+
+import re
+match = re.search(r"\b(YES|NO)\b", verdict)
+
+return match.group(1) if match else "NO"</code></pre>
+  <p class="caption"><code class="fileref">run_dataset_evals.py:281</code> &mdash; verdict normalization, NO-by-default</p>
+
+  <h3 id="parallel-sharding">Parallel sharding: isolated process + AGENT_ID per worker</h3>
+  <p><code>run_parallel_evals</code> computes the remaining questions (excluding every already-completed id across master + worker files), splits them round-robin, writes each shard to disk, and <code>Popen</code>-launches one subprocess per shard with <code>EVAL_WORKER_ID</code>, <code>EVAL_SHARD_PATH</code> and a unique <code>AGENT_ID</code>. The unique <code>AGENT_ID</code> gives each worker an isolated FAISS folder, so concurrent learning never collides.</p>
+  <pre><code class="language-python">env = os.environ.copy()
+env["EVAL_WORKER_ID"] = str(worker_id)
+env["EVAL_SHARD_PATH"] = shard_path
+env["AGENT_ID"] = f"{BASE_AGENT_ID}_eval_worker_{worker_id}"
+
+print(
+    f"🚚 Starting worker {worker_id}: "
+    f"{len(shard)} questions | AGENT_ID={env['AGENT_ID']}"
+)
+
+procs.append(subprocess.Popen([sys.executable, __file__], env=env))</code></pre>
+  <p class="caption"><code class="fileref">run_dataset_evals_parallel.py:562</code> &mdash; one isolated subprocess per shard</p>
+
+  <h3 id="worker-isolation">Worker isolation maps AGENT_ID to a private FAISS directory</h3>
+  <p>At import time <code>agent.py</code> sanitizes <code>AGENT_ID</code> into <code>LOCAL_AGENT_ID</code> and builds <code>LOCAL_AGENT_MEMORY_DIR</code>; the <a href="vector-store.html#overview">VectorMemoryManager</a> places semantic/episodic FAISS index + store under it. <code>wipe_all_memories()</code> clears these (plus procedural rules), so a per-worker <code>AGENT_ID</code> equals a per-worker memory store. <code>run_worker_dataset</code> sets <code>AGENT_ID</code> before lazily importing the agent so isolation takes effect.</p>
+  <pre><code class="language-python">LOCAL_AGENT_ID = re.sub(r"[^a-zA-Z0-9_.-]", "_", AGENT_ID)
+LOCAL_MEMORY_ROOT = os.getenv("LOCAL_MEMORY_ROOT", os.path.join(BASE_DIR, "local_memory"))
+LOCAL_AGENT_MEMORY_DIR = os.path.join(LOCAL_MEMORY_ROOT, LOCAL_AGENT_ID)</code></pre>
+  <p class="caption"><code class="fileref">agent.py:46</code> &mdash; AGENT_ID becomes a filesystem-isolated memory root</p>
+
+  <h3 id="resume-merge">Resume + merge: completed-id dedup and crash-safe writes</h3>
+  <p><code>get_all_completed_question_ids()</code> unions <code>question_id</code>s across the master file and every <code>worker*.json</code>, so a restart only runs what's left. Each worker upserts rows keyed by <code>question_id</code> (atomic tmp-file rename via <code>save_json</code>), and <code>merge_worker_results()</code> folds all worker files back into the master file at the end, last-writer-wins per <code>question_id</code>.</p>
+  <pre><code class="language-python">def split_round_robin(items: list, num_workers: int) -&gt; list[list]:
+    return [items[i::num_workers] for i in range(num_workers)]</code></pre>
+  <p class="caption"><code class="fileref">run_dataset_evals_parallel.py:174</code> &mdash; interleaved sharding of remaining questions</p>
+
+  <h3 id="model-mix">Benchmark model mix</h3>
+  <p>Different calls during a run use different models. The judge is deliberately the most capable (and most expensive output) tier.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Component</th><th>Model</th><th>Input / 1M</th><th>Output / 1M</th><th>Cached in / 1M</th></tr></thead>
+      <tbody>
+        <tr><td>Retrieval planning</td><td><span class="badge badge--model">gpt-4o-mini</span></td><td>$0.15</td><td>$0.60</td><td>$0.075</td></tr>
+        <tr><td>Generation</td><td><span class="badge badge--model">gpt-4.1</span></td><td>$2.00</td><td>$8.00</td><td>$0.50</td></tr>
+        <tr><td>Memory learning</td><td><span class="badge badge--model">gpt-4.1</span></td><td>$2.00</td><td>$8.00</td><td>$0.50</td></tr>
+        <tr><td>Embeddings</td><td><span class="badge badge--model">text-embedding-3-large</span></td><td>$0.13</td><td>n/a</td><td>n/a</td></tr>
+        <tr><td>Benchmark judge</td><td><span class="badge badge--model">gpt-5</span></td><td>$1.25</td><td>$10.00</td><td>$0.125</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="deep">
+  <h2 id="deep-h">Deep Dive &amp; Edge Cases</h2>
+
+  <details>
+    <summary>Serial vs parallel wipe behavior (why parallel is the automatable one)</summary>
+    <p>Both runners wipe memory at the start of each <em>brand-new</em> question (a resumed question keeps its partially-fed FAISS state). The serial runner blocks on <code>input()</code> asking "Do you want to wipe the Supabase database clean for this question? (y/n)" &mdash; so it cannot run unattended. The parallel worker calls <code>await wipe_all_memories()</code> silently. Despite the "Supabase" wording, the wipe clears local FAISS + procedural rules; see <a href="#gotchas">Gotchas</a>.</p>
+    <pre><code class="language-python">resume_chunk_idx = -1
+if checkpoint.get("question_id") == question_id:
+    resume_chunk_idx = checkpoint.get("last_chunk_index", -1)
+    print(f"🔄 [worker {worker_label}] Resuming from chunk {resume_chunk_idx + 1}")
+else:
+    print(f"🧽 [worker {worker_label}] New question. Wiping local FAISS memory...")
+    await wipe_all_memories()</code></pre>
+    <p class="caption"><code class="fileref">run_dataset_evals_parallel.py:468</code> &mdash; resume vs fresh-wipe decision in the worker</p>
+  </details>
+
+  <details>
+    <summary>Lazy agent import is load-bearing for worker isolation</summary>
+    <p><code>run_worker_dataset</code> sets <code>os.environ["AGENT_ID"]</code> <em>before</em> importing <code>agent_connector</code>/<code>agent</code>, because <code>agent.py</code> resolves <code>LOCAL_AGENT_MEMORY_DIR</code> from <code>AGENT_ID</code> at import time. Importing the agent before setting <code>AGENT_ID</code> would bind all workers to the same FAISS folder. <code>get_quarq_response</code>/<code>wipe_all_memories</code> are module-level <code>None</code> placeholders until the lazy import runs.</p>
+    <pre><code class="language-python">agent_id = os.getenv("AGENT_ID") or f"{BASE_AGENT_ID}_eval_worker_{worker_label}"
+os.environ["AGENT_ID"] = agent_id
+
+from agent_connector import get_quarq_response as _get_quarq_response
+from agent import wipe_all_memories as _wipe_all_memories
+
+get_quarq_response = _get_quarq_response
+wipe_all_memories = _wipe_all_memories</code></pre>
+    <p class="caption"><code class="fileref">run_dataset_evals_parallel.py:423</code> &mdash; set AGENT_ID, then lazy-import the agent</p>
+  </details>
+
+  <details>
+    <summary>Two checkpoint layers: per-chunk vs per-question</summary>
+    <p><code>last_chunk_index</code> lets an interrupted feed resume mid-question, while completed <code>question_id</code>s (from the results file) let the loop skip whole finished questions. After a question is judged, <code>save_checkpoint(None, -1)</code> resets the chunk pointer so the next question starts fresh. In parallel mode the checkpoint/result paths are per-worker (<code>eval_checkpoint.worker&lt;id&gt;.json</code> / <code>longmemeval_results.worker&lt;id&gt;.json</code>); the single-worker path uses <code>eval_checkpoint.parallel.json</code> and writes directly to the master results file.</p>
+  </details>
+
+  <details>
+    <summary>The deterministic sample runner (prompt regression)</summary>
+    <p><code>load_sample_dataset()</code> seeds <code>random.Random(SAMPLE_SEED)</code>, samples <code>SAMPLE_SIZE</code> from the first <code>SAMPLE_SOURCE_LIMIT</code> dataset items, sorts the selection by source index for stable ordering, and writes a manifest of <code>{source_index, question_id, question_type, question, expected_answer}</code>. It can also pin an explicit comma-separated <code>EVAL_SAMPLE_QUESTION_IDS</code> set. Results land in a sample-specific report (<code>longmemeval_sample_&lt;name&gt;_results.json</code>), keeping the full-run report untouched.</p>
+    <pre><code class="language-python">source_limit = min(SAMPLE_SOURCE_LIMIT, len(dataset))
+source = list(enumerate(dataset[:source_limit], start=1))
+sample_size = min(SAMPLE_SIZE, len(source))
+
+rng = random.Random(SAMPLE_SEED)
+selected = rng.sample(source, sample_size)
+selected.sort(key=lambda pair: pair[0])</code></pre>
+    <p class="caption"><code class="fileref">run_dataset_evals_sample.py:153</code> &mdash; seeded, reproducible sampling</p>
+  </details>
+
+  <details>
+    <summary>monitor_results.py: live TTS scoreboard</summary>
+    <p>An optional monitor md5-hashes every <code>reports/longmemeval_results*.json</code> file every <code>CHECK_INTERVAL=2</code>s, dedupes rows by <code>question_id</code> across master + worker shards, and for each newly-seen result speaks the question/expected/agent/verdict plus the running YES/NO percentage via <code>say</code> (macOS), <code>espeak</code> (Linux), or PowerShell <code>SpeechSynthesizer</code> (Windows). "New Result came" is spoken 3x per new row. <code>calculate_eval_stats</code> counts only clean <code>yes</code>/<code>no</code> verdicts.</p>
+    <p class="caption"><code class="fileref">monitor_results.py:97</code> &mdash; calculate_eval_stats / announce_result</p>
+  </details>
+
+  <details>
+    <summary>Current local metrics by question type</summary>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Question type</th><th>Correct</th><th>Incorrect</th><th>Total</th><th>Accuracy</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Overall</strong></td><td>491</td><td>9</td><td>500</td><td><strong>98.20%</strong></td></tr>
+          <tr><td>knowledge-update</td><td>77</td><td>1</td><td>78</td><td>98.72%</td></tr>
+          <tr><td>multi-session</td><td>129</td><td>4</td><td>133</td><td>96.99%</td></tr>
+          <tr><td>single-session-assistant</td><td>56</td><td>0</td><td>56</td><td>100.00%</td></tr>
+          <tr><td>single-session-preference</td><td>30</td><td>0</td><td>30</td><td>100.00%</td></tr>
+          <tr><td>single-session-user</td><td>70</td><td>0</td><td>70</td><td>100.00%</td></tr>
+          <tr><td>temporal-reasoning</td><td>129</td><td>4</td><td>133</td><td>96.99%</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Computed from <code>reports/longmemeval_results.json</code> joined with the dataset by <code>question_id</code>. The remaining failures cluster in <a href="temporal-reasoning.html#overview">temporal-reasoning</a> and multi-session questions.</p>
+  </details>
+</section>
+
+<section id="gotchas">
+  <h2 id="gotchas-h">Insights &amp; Gotchas</h2>
+
+  <div class="callout callout--warning">
+    <p class="callout__title">~$2,500 for a full run; always sample first</p>
+    <p>A full 500-question run has cost about <strong>$2,500</strong> (~$5/question) with the model mix gpt-4o-mini (retrieval planning) + gpt-4.1 (generation &amp; learning) + text-embedding-3-large + gpt-5 (judge). Direct chunk-ingestion alone is ~62.3M input tokens &mdash; a <em>lower bound</em>, since learning re-reads chunks and creates embeddings. The README explicitly says run a 1-question or small sample first. <code class="fileref">README.md:532</code></p>
+  </div>
+
+  <div class="callout callout--gotcha">
+    <p class="callout__title">README/prints say "Supabase"; the code wipes local FAISS</p>
+    <p>The serial runner prints "Wiping Supabase clean..." and the cost notes pre-date the local backend, but <code>wipe_all_memories()</code> actually <code>clear()</code>s local FAISS stores (semantic + episodic) plus procedural rules. There is no Supabase write path in the eval flow. Trust the code: storage is local FAISS + JSON under <code>local_memory/&lt;AGENT_ID&gt;/</code>. <code class="fileref">agent.py:1387</code></p>
+  </div>
+
+  <div class="callout callout--surprise">
+    <p class="callout__title">The serial runner blocks on input() for every new question</p>
+    <p><code>run_dataset_evals.py</code> prompts "Do you want to wipe the Supabase database clean...? (y/n)" via <code>input()</code> at the start of each brand-new question, so it cannot run unattended. The parallel worker (<code>run_worker_dataset</code>) instead wipes silently with <code>await wipe_all_memories()</code> &mdash; the parallel path is the truly automatable one. <code class="fileref">run_dataset_evals.py:398</code></p>
+  </div>
+
+  <div class="callout callout--insight">
+    <p class="callout__title">The judge defaults to NO on ambiguous output</p>
+    <p><code>binary_judge</code> returns <code>NO</code> whenever gpt-5 produces neither a clean YES/NO nor a regex-matchable token. Combined with rule 1 (memory-fact priority) and rule 5 (contradiction overrides partial matches), the grader is deliberately conservative &mdash; a generic-but-helpful answer that omits the fact is scored NO. This keeps the metric honest about <em>recall</em> rather than surface plausibility. <code class="fileref">run_dataset_evals.py:289</code></p>
+  </div>
+
+  <div class="callout callout--design">
+    <p class="callout__title">Why feed as ingestion turns, not fake chat history</p>
+    <p>The "Review and remember..." prefix lets the agent take the learn-but-don't-answer path: skip tool routing, skip the generation LLM, return a fixed ack, run only memory learning. This keeps ingestion cheap <em>and</em> routes haystack content straight into the production <a href="learning-pipeline.html#overview">learning pipeline</a> &mdash; so the final question is graded against memories built the same way real usage builds them.</p>
+  </div>
+
+  <div class="callout callout--tip">
+    <p class="callout__title">Lazy agent import is what makes worker isolation real</p>
+    <p>Set <code>AGENT_ID</code> in the environment <em>before</em> the first <code>import agent</code>. Because <code>LOCAL_AGENT_MEMORY_DIR</code> is resolved at import time, importing the agent first would silently bind every worker to one shared FAISS folder and cross-contaminate memories. <code class="fileref">run_dataset_evals_parallel.py:419</code></p>
+  </div>
+</section>
+
+<section id="related">
+  <h2 id="related-h">Related</h2>
+  <div class="relbox">
+    <div>
+      <h4>Uses</h4>
+      <ul>
+        <li><a href="learning-pipeline.html#overview">Learning Pipeline</a> &mdash; background ADD/UPDATE/DELETE consolidation of fed chunks</li>
+        <li><a href="vector-store.html#implementation">Vector Store (FAISS)</a> &mdash; per-AGENT_ID index/store that workers isolate</li>
+        <li><a href="retrieval-pipeline.html#overview">Retrieval Pipeline</a> &mdash; runs on the final, learning-disabled question</li>
+        <li><a href="memory-system.html#overview">Memory System</a> &mdash; semantic/episodic/procedural layers being graded</li>
+      </ul>
+    </div>
+    <div>
+      <h4>Used by</h4>
+      <ul>
+        <li><a href="api-deployment.html#overview">API &amp; Deployment</a> &mdash; the benchmark channel and CI gating</li>
+        <li><a href="evolution.html#overview">Agent Evolution</a> &mdash; eval scores drove architecture changes</li>
+      </ul>
+    </div>
+    <div>
+      <h4>See also</h4>
+      <ul>
+        <li><a href="temporal-reasoning.html#overview">Temporal Reasoning</a> &mdash; simulated chunk dates anchor temporal facts</li>
+        <li><a href="architecture.html#overview">Architecture</a> &mdash; the StateGraph node (<code>retrieve_memories_node</code>) holding the sync gate</li>
+        <li><a href="surprises.html#overview">Surprises &amp; Gotchas</a> &mdash; the Supabase-vs-local-FAISS naming trap</li>
+        <li><a href="glossary.html#overview">Glossary</a> &mdash; LongMemEval-S, ingestion turn, binary_judge</li>
+      </ul>
+    </div>
+  </div>
+  <div class="pill-links">
+    <a href="learning-pipeline.html#concepts">Background learning</a>
+    <a href="vector-store.html#concepts">FAISS isolation</a>
+    <a href="retrieval-pipeline.html#concepts">Recall modes</a>
+    <a href="temporal-reasoning.html#concepts">Temporal Truth</a>
+    <a href="architecture.html#implementation">StateGraph nodes</a>
+  </div>
+</section>
+    </main>
+    <nav id="toc"></nav>
+  </div></div>
+  <footer class="page-footer"></footer>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

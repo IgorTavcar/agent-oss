@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Temporal Reasoning · Quarq Agent Wiki</title>
+<meta name="description" content="The Temporal Truth Protocol keeps four kinds of time distinct: storage timestamp (when a memory was saved), narrative/event date (when it happened in ">
+<meta name="generator" content="quarq-wiki">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"TechArticle","headline":"Temporal Reasoning - Quarq Agent","description":"The Temporal Truth Protocol keeps four kinds of time distinct: storage timestamp (when a memory was saved), narrative/event date (when it happened in ","about":"Quarq Agent codebase","isPartOf":{"@type":"WebSite","name":"Quarq Agent Wiki"},"keywords":"Storage timestamp, Narrative / event date, Benchmark current date, Relative date, Temporal Anchor Rule, How-long-ago query guard, Cross-Session Temporal Ledger, Ordinal memory label"}
+</script>
+</head>
+<body data-page="temporal-reasoning">
+<div class="scrim"></div>
+<aside id="sidebar"></aside>
+<div class="page">
+  <header id="topbar">
+    <button id="menu-toggle" aria-label="Toggle navigation">&#9776;</button>
+    <nav id="breadcrumb"></nav>
+    <div id="search-box">
+      <input id="search-input" type="search" placeholder="Search the wiki...  (press /)" autocomplete="off" spellcheck="false">
+      <div id="search-results"></div>
+    </div>
+    <button id="theme-toggle" aria-label="Toggle theme">&#9728;&#65039;</button>
+  </header>
+  <div class="content"><div class="content-grid">
+    <main class="content-inner">
+
+      <div class="page-title-wrap">
+        <div class="eyebrow">Reasoning</div>
+        <h1>Temporal Reasoning</h1>
+        <p class="lead">Quarq treats time as evidence, not decoration: it rigorously separates <em>when a memory was stored</em> from <em>when the event happened</em>, and refuses to guess the gap between them.</p>
+        <div class="tag-row">
+          <span class="badge badge--concept">Temporal Truth Protocol</span>
+          <code class="fileref">agent.py:2172</code>
+          <code class="fileref">agent.py:1595</code>
+          <code class="fileref">agent.py:2853</code>
+          <span class="badge badge--model">gpt-4.1</span>
+          <span class="badge badge--model">gpt-4o-mini</span>
+        </div>
+      </div>
+
+      <section id="overview">
+        <h2 id="overview-h">Overview</h2>
+        <div class="summary">
+          <p>The <strong>Temporal Truth Protocol</strong> keeps four kinds of time distinct: the <strong>storage timestamp</strong> (when a memory was saved to the DB), the <strong>narrative / event date</strong> (when it actually happened in the story), the <strong>benchmark current date</strong> (the simulated "now" injected per question), and <strong>relative dates</strong> ("yesterday", "last month"). Prompt-level rules forbid using DB save time as an event date, borrowing dates from unrelated memories, or guessing a calculation anchor. For "how long ago" questions the agent must <em>search for the named event first</em> and use the current date only as a post-retrieval anchor.</p>
+        </div>
+        <p>The discipline is enforced at three points in the pipeline, all reading the same single date. At <a href="retrieval-pipeline.html#overview">retrieval</a> time HyDE resolves relative phrases to absolute dates (with a guard for "how long ago"); at <a href="generation.html#overview">generation</a> time storage timestamps are stripped and the Temporal Anchor Rule selects the date-math reference point; and at <a href="learning-pipeline.html#overview">learning</a> time the Cross-Session Temporal Ledger preserves the durable dated facts that the anchor rules later depend on.</p>
+        <pre class="mermaid">flowchart LR
+  EV[run_dataset_evals]:::file --&gt;|current_date per chunk/question| CD[(AgentState.current_date)]:::data
+  CD --&gt; HY[HyDE / retrieve_memories_node]:::fn
+  CD --&gt; GEN[generate_response_node]:::fn
+  CD --&gt; LRN[learning extractor]:::fn
+  LRN --&gt;|builds ledger of dated events| MEM[(FAISS memory)]:::data
+  MEM --&gt;|STORED_AT stripped, ordinal labels| GEN
+  GEN --&gt;|Temporal Anchor Rule| ANS([Answer]):::io
+  classDef file fill:#241f10,stroke:#f3c969,color:#f0ead7;
+  classDef data fill:#10261d,stroke:#5fd49a,color:#d7def0;
+  classDef fn fill:#13233a,stroke:#5fd0d4,color:#d7def0;
+  classDef io fill:#182033,stroke:#6ea8fe,color:#d7def0;</pre>
+        <p class="graph-caption">One <code>current_date</code> is threaded through HyDE, generation, and learning so the simulated "now" stays consistent across passes. Storage time feeds recency sorting but is hidden from the answerer.</p>
+      </section>
+
+      <section id="concepts">
+        <h2 id="concepts-h">Key Concepts</h2>
+        <dl class="deflist">
+          <dt>Storage timestamp <span class="badge badge--type">data</span></dt>
+          <dd>The DB save time, emitted as <code>[STORED_AT: YYYY-MM-DD HH:MM:SS]</code> by <code>VectorMemoryManager._format_memory</code> (<code class="fileref">agent.py:1037</code>). It is a <em>storage-recency signal only</em> and must never be used as an event date.</dd>
+          <dt>Narrative / event date</dt>
+          <dd>The date written inside memory content describing when the event actually occurred. Grounding rules instruct the model to "Use narrative dates inside memory content as event/state dates" (<code class="fileref">agent.py:2136</code>).</dd>
+          <dt>Benchmark current date <span class="badge badge--type">data</span></dt>
+          <dd>The simulated "now" for an <a href="benchmarks.html#overview">eval</a> question, passed into <code>AgentState.current_date</code> (<code class="fileref">agent.py:1511</code>) from <code>chunk_date</code>/<code>question_date</code> in the eval runner (<code class="fileref">run_dataset_evals.py:322</code>, <code class="fileref">run_dataset_evals.py:430</code>) and surfaced as <code>CURRENT SYSTEM DATE/TIME</code>.</dd>
+          <dt>Relative date</dt>
+          <dd>Phrases like "yesterday", "today", "last weekend", "next Friday" that are resolved to absolute dates against the current system time at learning and HyDE-query time.</dd>
+          <dt>Temporal Anchor Rule</dt>
+          <dd>The set of rules (generation <code class="fileref">agent.py:2172</code>, fallback <code class="fileref">agent.py:2513</code>) that choose the reference point for date math: explicit prompt anchors win, event-to-event comparisons use event dates, bare relative phrases use question time, and a named reference event overrides question time.</dd>
+          <dt>How-long-ago query guard</dt>
+          <dd>A HyDE override (<code class="fileref">agent.py:1595</code>) that forbids inventing or calculating the target event date inside the search query; the agent searches for the named event and uses the current date only as the post-retrieval calculation anchor.</dd>
+          <dt>Cross-Session Temporal Ledger</dt>
+          <dd>A learning directive (<code class="fileref">agent.py:2853</code>) to preserve standalone event-level memories for any dated start/finish/visit/attempt so they can later be counted, ordered, compared, or used in duration reasoning; both endpoints of a duration are kept even across chunks.</dd>
+          <dt>Ordinal memory label</dt>
+          <dd>The <code>[Memory N - newest]</code> / <code>[Memory N - oldest]</code> labels added by <code>format_memory_context_for_prompt</code> (<code class="fileref">agent.py:1452</code>) after <code>STORED_AT</code> is stripped; usable as storage-recency hints only, never as historical event dates.</dd>
+          <dt>Vague recency vs specific relative date</dt>
+          <dd>Learning splits "recently / lately / a while ago" (report-time context, stored as "As of [date], user reported recently...") from resolvable expressions like "yesterday" / "last Sunday" that get converted to absolute dates (<code class="fileref">agent.py:2819</code>).</dd>
+        </dl>
+      </section>
+
+      <section id="implementation">
+        <h2 id="implementation-h">Implementation Highlights</h2>
+
+        <p>The four time-types are kept apart by a deliberate division of labor across the model calls. The table below maps each time-type to where it is produced, where it is consumed, and which model touches it.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Time-type</th><th>Produced at</th><th>Consumed at</th><th>Model</th></tr></thead>
+            <tbody>
+              <tr><td>Storage timestamp</td><td><code class="fileref">agent.py:1037</code> <code>_format_memory</code></td><td>recency sort (<code class="fileref">agent.py:1401</code>), then stripped before generation</td><td>&mdash;</td></tr>
+              <tr><td>Narrative / event date</td><td>learning extractor &rarr; memory content</td><td>generation reads as event date (<code class="fileref">agent.py:2136</code>)</td><td><span class="badge badge--model">gpt-4.1</span></td></tr>
+              <tr><td>Benchmark current date</td><td>eval runner (<code class="fileref">run_dataset_evals.py:322</code>, <code>:430</code>)</td><td>HyDE, generation, all learning passes</td><td>all</td></tr>
+              <tr><td>Relative date</td><td>user prompt / chunk text</td><td>resolved to absolute at HyDE (<code class="fileref">agent.py:1591</code>) &amp; learning (<code class="fileref">agent.py:2824</code>)</td><td><span class="badge badge--model">gpt-4o-mini</span> / <span class="badge badge--model">gpt-4.1</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="strip-stored-at">Storage time exists, then is hidden from the answerer</h3>
+        <p>Storage time is real and emitted for every memory, but it is used only for retrieval and recency sorting. Before context reaches the generation LLM it is deliberately removed.</p>
+        <pre><code class="language-python">def _format_memory(self, memory: dict) -&gt; str:
+    return (
+        f"[STORED_AT: {memory.get('created_at', self._now())}] "
+        f"[ID: {memory['id']}] {memory['content']}"
+    )</code></pre>
+        <p class="graph-caption"><code class="fileref">agent.py:1035</code> &mdash; the storage timestamp is emitted for retrieval/sorting, then stripped for generation.</p>
+        <p>Just before the generation prompt is assembled, <code>format_memory_context_for_prompt</code> strips every <code>[STORED_AT: ...]</code> and <code>[ID: ...]</code> tag and relabels each surviving line by its <em>position</em> in the recency-sorted block:</p>
+        <pre><code class="language-python">def clean_memory_line(line: str) -&gt; str:
+    cleaned = re.sub(r"\[STORED_AT:\s*[^\]]+\]\s*", "", line).strip()
+    if not keep_ids:
+        cleaned = re.sub(r"\[ID:\s*[^\]]+\]\s*", "", cleaned).strip()
+    return re.sub(r"\s+", " ", cleaned).strip()
+# ...
+if total == 1:
+    label = "Memory 1 - newest and oldest"
+elif idx == 1:
+    label = "Memory 1 - newest"
+elif idx == total:
+    label = f"Memory {idx} - oldest"
+else:
+    label = f"Memory {idx}"</code></pre>
+        <p class="graph-caption"><code class="fileref">agent.py:1435</code> &mdash; <code>format_memory_context_for_prompt</code> strips storage metadata and adds ordinal recency labels.</p>
+        <p>The generation prompt then explicitly tells the model these labels are storage-recency hints, not historical event dates, so storage order can never leak into date arithmetic.</p>
+        <pre><code class="language-text">- Use narrative dates inside memory content as event/state dates. Use ordinal memory
+  labels only as storage-recency hints, not as historical event dates.</code></pre>
+        <p class="graph-caption"><code class="fileref">agent.py:2136</code> &mdash; grounding rule binding narrative dates to events and labels to recency.</p>
+
+        <h3 id="howlongago">How-long-ago query guard (HyDE)</h3>
+        <p>HyDE normally resolves relative phrases to absolute dates and bans the literal words ("last weekend" &rarr; "May 9"). But for "how long ago" questions, rule&nbsp;#4 carries a guard that overrides that calculation: do <strong>not</strong> compute the target event date inside the query &mdash; search for the named event itself, and treat the current date as the calculation anchor only <em>after</em> retrieval. The HyDE call uses <code>retrieval_llm</code> = <span class="badge badge--model">gpt-4o-mini</span> (<code class="fileref">agent.py:1669</code>).</p>
+        <pre><code class="language-text">- HOW-LONG-AGO QUERY GUARD: If the user asks "how long ago", "how many weeks ago",
+  "how many days ago", or similar, this rule overrides the relative-date calculation
+  rule above. DO NOT invent or calculate the target event date inside the search query.
+  Search for the named event/entity itself. The current date is only the calculation
+  anchor after retrieval, not a guessed event date.</code></pre>
+        <p class="graph-caption"><code class="fileref">agent.py:1595</code> &mdash; HyDE CONDITIONAL TIME RESOLUTION rule #4 guard.</p>
+
+        <h3 id="anchor-rule">Temporal Anchor Rule (generation)</h3>
+        <p>Inside the generation prompt the model is told how to pick the date-math reference point. Explicit anchors win first; event-relationship questions compare event dates to each other (not question time); bare "ago/now/today" fall back to user question time; and an "ago" question that <em>names another event</em> uses that named event as the anchor. Generation uses <code>gen_llm</code> = <span class="badge badge--model">gpt-4.1</span> (<code class="fileref">agent.py:2370</code>).</p>
+        <pre><code class="language-text">TEMPORAL ANCHOR RULE:
+- Use an explicit anchor from the user prompt when present: a date/time, "as of",
+  "when I...", "at the time I...", "by the time I...", "before/after", "since/until",
+  "from X to Y", or "between X and Y".
+- If the prompt asks about the relationship, order, or gap between multiple events,
+  compare those event dates to each other; do not use user question time unless it is
+  explicitly one of the events.
+- If a relative phrase like "ago", "currently", "now", "today", or "how long have I
+  been" has no clearer event/date anchor in the prompt, use the user question time as
+  the anchor.
+- If an "ago" question also names another event as a reference clause, use that named
+  event as the anchor instead of user question time.</code></pre>
+        <p class="graph-caption"><code class="fileref">agent.py:2172</code> &mdash; anchor selection rules in <code>generate_response_node</code>.</p>
+
+        <h3 id="current-date-injection">Benchmark current date injection</h3>
+        <p>The eval runner sets <code>current_date</code> to each haystack chunk's date during ingestion (<code class="fileref">run_dataset_evals.py:322</code>) and to <code>question_date</code> when asking the final question (<code class="fileref">run_dataset_evals.py:430</code>). Inside the agent, <code>current_date</code> overrides the system clock everywhere a "now" is needed &mdash; HyDE (<code class="fileref">agent.py:1538</code>), the generation system date (<code class="fileref">agent.py:1989</code>), and the learning passes (<code class="fileref">agent.py:2729</code>, <code class="fileref">agent.py:3039</code>) &mdash; making the simulated "now" deterministic and reproducible.</p>
+        <pre><code class="language-python">agent_answer, metrics, contexts = await get_quarq_response(
+    user_prompt=question,
+    chat_history=[],
+    user_id=user_id,
+    channel_type="benchmark",
+    skip_learning=True,
+    current_date=question_date,
+)</code></pre>
+        <p class="graph-caption"><code class="fileref">run_dataset_evals.py:424</code> &mdash; <code>question_date</code> becomes the benchmark current-date anchor.</p>
+
+        <h3 id="ledger">Cross-Session Temporal Ledger (learning)</h3>
+        <p>The learning extractor (<code>learn_llm</code> = <span class="badge badge--model">gpt-4.1</span>) is told to preserve a standalone event-level memory for every dated start/finish/visit/attempt that could later be counted, ordered, compared, or used in <a href="quantitative-reasoning.html#overview">duration reasoning</a>, and to keep <em>both endpoints</em> of a duration even when start and finish arrive in different chunks. Paired with Current-Turn Event Date Anchoring (<code class="fileref">agent.py:2813</code>) and Date Preservation rule&nbsp;#7 (<code class="fileref">agent.py:2896</code>), this guarantees the durable dated facts the generation-time anchor rules depend on.</p>
+        <pre><code class="language-text">CROSS-SESSION TEMPORAL LEDGER SUPPORT:
+When the user reports a dated start, finish, visit, participation, viewing, travel,
+ownership, replacement, repair, or completed attempt that could later be counted,
+ordered, compared, or used in duration reasoning, preserve a standalone event-level
+memory for that dated action.
+Preserve both endpoints for durations when the user states a start and a finish in
+different chunks; do not update one endpoint into a generic summary that loses the
+original date.</code></pre>
+        <p class="graph-caption"><code class="fileref">agent.py:2853</code> &mdash; learning directive that builds the durable temporal ledger.</p>
+      </section>
+
+      <section id="deep">
+        <h2 id="deep-h">Deep Dive &amp; Edge Cases</h2>
+
+        <details>
+          <summary>Vague recency vs specific relative-date resolution at learning</summary>
+          <p>Learning distinguishes <em>vague recency</em> ("recently", "a while ago" &rarr; report-time context) from <em>specific resolvable expressions</em> ("yesterday", "last Sunday", "next Friday" &rarr; absolute dates). Vague recency is stored as "As of [current system date], user reported recently..." rather than "On [date], user did...", and multi-day periods like "last weekend" are preserved as ranges, not collapsed to a single day.</p>
+          <pre><code class="language-text">SPECIFIC RELATIVE CALENDAR RESOLUTION:
+Specific relative calendar expressions such as "yesterday", "today", "this morning",
+"last night", "last weekend", "last Sunday", "last Thursday", "last month", "earlier
+this week", and "next Friday" are resolvable temporal anchors.
+Resolve them to absolute dates using the current system time and preserve the resolved
+date on the exact event they modify.
+...
+Do not collapse a multi-day period to one exact day without direct evidence.</code></pre>
+          <p class="graph-caption"><code class="fileref">agent.py:2824</code> &mdash; relative-calendar resolution rules in the learning prompt (vague-recency handling at <code class="fileref">agent.py:2819</code>).</p>
+        </details>
+
+        <details>
+          <summary>Benchmark-only temporal consistency hint (wrapper vs narrative)</summary>
+          <p>Only when <code>channel_type == "benchmark"</code>, a hint is appended warning that wrapper/question timestamps can conflict with narrative dates inside completed events. For broad "last N months" aggregations it tells the model <em>not</em> to exclude a completed/attended/paid event just because its narrative date appears after the wrapper question timestamp, while still rejecting genuine future plans or intentions.</p>
+          <pre><code class="language-python">benchmark_span_aggregation_hint = ""
+if state.get("channel_type") == "benchmark":
+    benchmark_span_aggregation_hint = """
+    [BENCHMARK TEMPORAL CONSISTENCY HINT]
+    Some benchmark histories contain wrapper/question timestamps that conflict with
+    narrative dates inside user-stated completed events.
+    For broad relative-span aggregations such as "last N months", "past N months", or
+    "in recent months", do not exclude a retrieved event solely because its narrative
+    date appears after the wrapper question timestamp if the memory explicitly describes
+    the event as completed/attended/paid/bought/received and it otherwise matches the
+    requested target.
+    ..."""</code></pre>
+          <p class="graph-caption"><code class="fileref">agent.py:2095</code> &mdash; the benchmark-only span-aggregation temporal hint.</p>
+        </details>
+
+        <details>
+          <summary>The "last N months" window is inclusive of the question month</summary>
+          <p>Both anchor rules spell out a concrete example: for <strong>Feb 26, 2023</strong>, "last four months" includes November 2022, December 2022, January 2023, <em>and</em> February 2023 (<code class="fileref">agent.py:2177</code>, fallback at <code class="fileref">agent.py:2519</code>). A naive reading might exclude the current month; the prompt forces inclusion, and a <code>Month YYYY</code>-only memory overlapping the range is included unless contradicted.</p>
+        </details>
+
+        <details>
+          <summary>Year inference uses regex on the current_date string</summary>
+          <p>Learning derives <code>current_year</code> via <code>re.search(r"\d{4}", current_date)</code> (<code class="fileref">agent.py:2733</code>, <code class="fileref">agent.py:3042</code>) to append a year to bare months like "in August" &rarr; "in August 2023". If <code>current_date</code> lacks a 4-digit year the code falls back to <code>datetime.now().year</code>, which in a benchmark replaying historical dates would attach the wrong (real-world) year.</p>
+          <pre><code class="language-python">if current_date:
+    current_time = current_date
+    try:
+        current_year = re.search(r"\d{4}", current_date).group()
+    except Exception:
+        current_year = datetime.now().year</code></pre>
+          <p class="graph-caption"><code class="fileref">agent.py:2729</code> &mdash; year extraction from the injected date string.</p>
+        </details>
+      </section>
+
+      <section id="gotchas">
+        <h2 id="gotchas-h">Insights &amp; Gotchas</h2>
+
+        <div class="callout callout--insight">
+          <p class="callout__title">Storage time exists for sorting, then is deliberately hidden from the answerer</p>
+          <p><code>STORED_AT</code> is real and used: <code>sort_memories_by_recency</code> (<code class="fileref">agent.py:1401</code>) parses it to order memories newest-to-oldest, and it is the only timestamp the retrieval layer trusts. But <code>format_memory_context_for_prompt</code> strips it before generation, leaving only ordinal labels. The system uses storage time for recency yet structurally <em>prevents</em> the LLM from mistaking it for an event date.</p>
+        </div>
+
+        <div class="callout callout--surprise">
+          <p class="callout__title">The how-long-ago guard contradicts the rule directly above it</p>
+          <p>HyDE rule&nbsp;#4 first demands you replace "last weekend" with a calculated absolute date in the query, then immediately carves out "how long ago" questions where calculating any target date is forbidden (<code class="fileref">agent.py:1593</code>&ndash;<code class="fileref">agent.py:1595</code>). The override exists because guessing the event date defeats the entire point of <a href="retrieval-pipeline.html#overview">retrieval</a>: the anchor must come from the retrieved memory, not from the query writer's arithmetic.</p>
+        </div>
+
+        <div class="callout callout--design">
+          <p class="callout__title">Two copies of the Temporal Anchor Rule that intentionally differ</p>
+          <p>The rule appears in both the primary generation prompt (<code class="fileref">agent.py:2172</code>) and the <a href="self-correcting-retrieval.html#overview">REQUIRED_DATA fallback</a> prompt (<code class="fileref">agent.py:2513</code>). The fallback copy adds "do not return REQUIRED_DATA again" and replaces the REQUIRED_DATA escape hatch with "state that the information is not enough", because the fallback is the last pass. They are not duplicated by accident; edits must be kept in sync.</p>
+        </div>
+
+        <div class="callout callout--gotcha">
+          <p class="callout__title">The "last N months" window is inclusive of the question month</p>
+          <p>Both anchor rules give the same worked example: for Feb 26, 2023, "last four months" includes Nov 2022 through <em>Feb 2023</em> (<code class="fileref">agent.py:2177</code>, <code class="fileref">agent.py:2519</code>). A naive implementation drops the current month; the prompt forces it in, and overlapping <code>Month YYYY</code>-only memories are included unless contradicted.</p>
+        </div>
+
+        <div class="callout callout--warning">
+          <p class="callout__title">The benchmark temporal hint is gated on channel_type and silently empty otherwise</p>
+          <p><code>benchmark_span_aggregation_hint</code> is <code>""</code> unless <code>state["channel_type"] == "benchmark"</code> (<code class="fileref">agent.py:2095</code>). In production channels (telegram / whatsapp / terminal) this wrapper-vs-narrative reconciliation logic is absent, so the lenient "include completed events even if narrative date is after the wrapper timestamp" behavior only applies during <a href="benchmarks.html#overview">evals</a>.</p>
+        </div>
+
+        <div class="callout callout--note">
+          <p class="callout__title">current_date fallback to wall-clock can desync passes if omitted</p>
+          <p>Every consumer guards with <code>if state.get("current_date")</code> and otherwise falls back to <code>datetime.now()</code> (<code class="fileref">agent.py:1538</code>, <code class="fileref">agent.py:1989</code>, <code class="fileref">agent.py:2729</code>, <code class="fileref">agent.py:3039</code>). In benchmarks the date is always supplied per chunk/question; but if any pass were called without <code>current_date</code> while others had it, HyDE / generation / learning could anchor to different "now" values.</p>
+        </div>
+
+        <div class="callout callout--tip">
+          <p class="callout__title">Vague recency is stored as report-time, not as an event date</p>
+          <p>Treating "recently" as an exact event date would fabricate precision the user never gave. Learning stores it as "As of [date], user reported recently..." while still resolving "yesterday" / "last Sunday" to absolute dates (<code class="fileref">agent.py:2819</code>), so stored facts stay truthful about what is actually known.</p>
+        </div>
+      </section>
+
+      <section id="related">
+        <h2 id="related-h">Related</h2>
+        <div class="relbox">
+          <div>
+            <h4>Uses</h4>
+            <ul>
+              <li><a href="retrieval-pipeline.html#implementation">HyDE relative-date resolution &amp; how-long-ago guard</a></li>
+              <li><a href="learning-pipeline.html#overview">Learning extractor (builds the temporal ledger)</a></li>
+              <li><a href="benchmarks.html#overview">Eval runner (feeds current_date per chunk/question)</a></li>
+            </ul>
+          </div>
+          <div>
+            <h4>Used by</h4>
+            <ul>
+              <li><a href="generation.html#overview">Generation &amp; ReAct (applies the Temporal Anchor Rule)</a></li>
+              <li><a href="quantitative-reasoning.html#overview">Quantitative Reasoning (duration / ordering / counting)</a></li>
+              <li><a href="self-correcting-retrieval.html#overview">Self-Correcting Retrieval (fallback anchor variant)</a></li>
+            </ul>
+          </div>
+          <div>
+            <h4>See also</h4>
+            <ul>
+              <li><a href="memory-system.html#overview">Memory System (where dated facts live)</a></li>
+              <li><a href="surprises.html#overview">Surprises &amp; Gotchas</a></li>
+              <li><a href="glossary.html#overview">Glossary &amp; Concepts</a></li>
+            </ul>
+          </div>
+        </div>
+        <div class="pill-links">
+          <a href="generation.html#implementation">Temporal Anchor Rule in generation</a>
+          <a href="retrieval-pipeline.html#implementation">HyDE time resolution</a>
+          <a href="learning-pipeline.html#implementation">Cross-Session Temporal Ledger</a>
+          <a href="benchmarks.html#overview">Benchmark current date</a>
+          <a href="quantitative-reasoning.html#overview">Duration &amp; counting</a>
+        </div>
+      </section>
+
+    </main>
+    <nav id="toc"></nav>
+  </div></div>
+  <footer class="page-footer"></footer>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

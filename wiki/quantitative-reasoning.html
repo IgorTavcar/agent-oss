@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quantitative Reasoning · Quarq Agent Wiki</title>
+<meta name="description" content="Quarq's numeric protocol governs how numbers (totals, counts, durations, prices, quantities) are extracted, stored, and aggregated. Each number must b">
+<meta name="generator" content="quarq-wiki">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"TechArticle","headline":"Quantitative Reasoning - Quarq Agent","description":"Quarq's numeric protocol governs how numbers (totals, counts, durations, prices, quantities) are extracted, stored, and aggregated. Each number must b","about":"Quarq Agent codebase","isPartOf":{"@type":"WebSite","name":"Quarq Agent Wiki"},"keywords":"Numeric binding (4-tuple), Merely-nearby exclusion, Lower-bound value, Exact unqualified value, Numeric ledger, NUMERIC PRECISION CONSOLIDATION, Conflict table, Exact-vs-qualified wording ignore (dedup)"}
+</script>
+</head>
+<body data-page="quantitative-reasoning">
+<div class="scrim"></div>
+<aside id="sidebar"></aside>
+<div class="page">
+  <header id="topbar">
+    <button id="menu-toggle" aria-label="Toggle navigation">&#9776;</button>
+    <nav id="breadcrumb"></nav>
+    <div id="search-box">
+      <input id="search-input" type="search" placeholder="Search the wiki...  (press /)" autocomplete="off" spellcheck="false">
+      <div id="search-results"></div>
+    </div>
+    <button id="theme-toggle" aria-label="Toggle theme">&#9728;&#65039;</button>
+  </header>
+  <div class="content"><div class="content-grid">
+    <main class="content-inner">
+<div class="page-title-wrap">
+  <div class="eyebrow">Reasoning</div>
+  <h1>Quantitative Reasoning</h1>
+  <p class="lead">Binding every number to its owner, property, item, and exactness &mdash; so the agent sums what belongs and ignores what merely sits nearby.</p>
+  <div class="tag-row">
+    <span class="badge badge--model">gpt-4.1</span>
+    <span class="badge badge--concept">numeric ledger + precision consolidation</span>
+    <span class="badge badge--warn">lower-bound != addend</span>
+    <code class="fileref">agent.py:2905</code>
+    <code class="fileref">agent.py:2919</code>
+    <code class="fileref">agent.py:2140</code>
+  </div>
+</div>
+
+<section id="overview">
+  <h2 id="overview-h">Overview</h2>
+  <div class="summary">
+    <p>Quarq's numeric protocol governs how numbers &mdash; totals, counts, durations, prices, quantities &mdash; are extracted, stored, and aggregated. Each number must be bound to its owner/entity, the measured action/property, the event/item, and an exactness qualifier; numbers that are merely nearby are excluded, and lower-bound values like <em>"over $5,000"</em> are never treated as exact addends. At answer time the <a href="generation.html#overview">generation node</a> builds a <strong>numeric ledger</strong> of accepted evidence rows before computing, summing only exact unqualified values unless a minimum/estimate/range was requested. At storage time the <a href="learning-pipeline.html#overview">learning node</a> enforces <strong>QUANTITATIVE FIDELITY</strong> and <strong>NUMERIC PRECISION CONSOLIDATION</strong> so the most precise numeric form survives.</p>
+  </div>
+  <p>The protocol is deliberately split across two LLM calls. Fidelity and precision are guaranteed when a memory is <em>written</em> (you cannot recover a number you dropped), while aggregation correctness and scope isolation are query-dependent and only knowable when an answer is <em>computed</em>. Both calls use the same model (<code class="fileref">agent.py:67</code> / <code class="fileref">agent.py:75</code>), but each enforces the half of the contract it controls.</p>
+  <pre class="mermaid">flowchart LR
+  Q4[Query 4 literal units] --&gt; GEN[gen node]
+  LEARN[learn node] -- rule 8 fidelity --&gt; BIND[numeric binding 4-tuple]
+  LEARN -- rule 10 precision --&gt; HIER[precision hierarchy]
+  GEN -- builds first --&gt; LEDGER[numeric ledger]
+  GEN -- divergent values --&gt; CONF[conflict table]
+  CONF -- unresolved --&gt; RD[REQUIRED_DATA]
+  GEN -- cross-storyline --&gt; RD</pre>
+</section>
+
+<section id="concepts">
+  <h2 id="concepts-h">Key Concepts</h2>
+  <dl class="deflist">
+    <dt>Numeric binding (4-tuple)</dt>
+    <dd>Every number must be attached to <strong>actor/entity</strong>, <strong>measured action/property</strong>, <strong>event/item</strong>, and an <strong>exactness qualifier</strong>. The README lists these four (README:304-309); learning rule 8 restates it as "Preserve every number with its owner, measured action/property, event/item, and qualifier" (<code class="fileref">agent.py:2906</code>).</dd>
+
+    <dt>Merely-nearby exclusion</dt>
+    <dd>Numbers that are only physically adjacent or topically related to an entity are <em>not</em> bound to it. "Values in subordinate or relative clauses belong to the grammatical subject of that clause, not automatically to the user or nearest person" (<code class="fileref">agent.py:2908</code>). A concert that "raised over $5,000" attaches the amount to the concert, not the user (README:316-319).</dd>
+
+    <dt>Lower-bound value</dt>
+    <dd>A qualified, non-exact number such as "over $5,000", "at least", "about", or "over". It is a lower bound, not an exact addend, and is excluded from exact-total summation unless a minimum/estimate/range was explicitly requested (README:319-321).</dd>
+
+    <dt>Exact unqualified value</dt>
+    <dd>A bare number with no hedging qualifier (e.g. "$300", "5-hour"). It sits at the top of the precision hierarchy and is the only value class summed for exact totals (<code class="fileref">agent.py:2921</code>).</dd>
+
+    <dt>Numeric ledger</dt>
+    <dd>For monetary/count/duration/total aggregation, the generation node must "build a complete ledger of every ACCEPT row with its date, target, and numeric value before calculating" and sum/count every unique in-scope ACCEPT row &mdash; not just the most recent or salient one (<code class="fileref">agent.py:2140</code>).</dd>
+
+    <dt>NUMERIC PRECISION CONSOLIDATION</dt>
+    <dd>Learning rule 10: for the same real-world event/item, prefer the most precise numeric form via the hierarchy <strong>exact unqualified &gt; qualified ("about", "over", "at least") &gt; range &gt; vague quantity</strong>; never downgrade an existing exact value (<code class="fileref">agent.py:2919</code>).</dd>
+
+    <dt>Conflict table</dt>
+    <dd>When memories give different values for the same attribute, the generation node builds a conflict table, compares dates and memory types, decides whether the newer supersedes the older, and only emits <a href="self-correcting-retrieval.html#overview">REQUIRED_DATA</a> when unresolvable (<code class="fileref">agent.py:2164</code>).</dd>
+
+    <dt>Exact-vs-qualified wording ignore (dedup)</dt>
+    <dd>When deciding whether two memories are the <em>same</em> real-world event, the learner ignores "wording differences, memory type labels, and exact-vs-qualified numeric wording" (<code class="fileref">agent.py:2885</code>) &mdash; phrasing differences do not block duplicate detection, but the most precise form is still retained (<code class="fileref">agent.py:2888</code>).</dd>
+
+    <dt>Query 4 (Literal Unit &amp; Noun Net)</dt>
+    <dd>A <a href="retrieval-pipeline.html#concepts">retrieval decomposition</a> query that captures "ONLY the exact nouns, numbers, and quantitative units (e.g., hours, dollars, three)" verbatim from the prompt, with no "User" prefix and no synonyms, so the literal numeric vocabulary is recalled (<code class="fileref">agent.py:1559</code>, <code class="fileref">agent.py:1583</code>).</dd>
+  </dl>
+</section>
+
+<section id="implementation">
+  <h2 id="implementation-h">Implementation Highlights</h2>
+  <p>The numeric protocol is enforced at three points in the pipeline: <strong>recall</strong> (Query 4 pulls literal numeric memories), <strong>storage</strong> (learning rules 8 &amp; 10 bind and consolidate), and <strong>answer</strong> (ledger, conflict table, cross-contamination guard). The table below maps each rule to where it runs.</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Stage</th><th>Rule</th><th>Owner LLM</th><th>Fileref</th></tr></thead>
+      <tbody>
+        <tr><td>Recall</td><td>Query 4 literal unit &amp; noun net</td><td><span class="badge badge--model">gpt-4o-mini</span> planner</td><td><code class="fileref">agent.py:1559</code></td></tr>
+        <tr><td>Storage</td><td>Rule 8 &mdash; QUANTITATIVE FIDELITY (binding)</td><td>learn_llm <span class="badge badge--model">gpt-4.1</span></td><td><code class="fileref">agent.py:2905</code></td></tr>
+        <tr><td>Storage</td><td>Rule 10 &mdash; NUMERIC PRECISION CONSOLIDATION</td><td>learn_llm <span class="badge badge--model">gpt-4.1</span></td><td><code class="fileref">agent.py:2919</code></td></tr>
+        <tr><td>Answer</td><td>Numeric ledger + same-event dedup</td><td>gen_llm <span class="badge badge--model">gpt-4.1</span></td><td><code class="fileref">agent.py:2140</code></td></tr>
+        <tr><td>Answer</td><td>Conflict resolution table</td><td>gen_llm <span class="badge badge--model">gpt-4.1</span></td><td><code class="fileref">agent.py:2164</code></td></tr>
+        <tr><td>Answer</td><td>Cross-contamination &rarr; REQUIRED_DATA</td><td>gen_llm <span class="badge badge--model">gpt-4.1</span></td><td><code class="fileref">agent.py:2023</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 id="numeric-ledger">The numeric ledger before any calculation</h3>
+  <p>The generation grounding rules force the model to <em>enumerate</em> before it computes. For aggregation it must build a full ledger of every accepted evidence row (date + target + value) and sum/count every unique in-scope ACCEPT row. This defeats the common failure of answering from only the newest or most salient memory. A sibling rule deduplicates repeated mentions of one real-world event so a single event is not double-counted.</p>
+  <pre><code class="language-text">- For monetary, count, duration, or total aggregation questions, build a complete ledger of every ACCEPT row with its date, target, and numeric value before calculating. Do not answer from only the most recent or most salient row. Sum/count every unique ACCEPT row in scope, including older rows within the requested window.
+- For count/times aggregation questions, deduplicate repeated memories that describe the same real-world event before counting. Count unique completed events, not every retrieved mention or summary of the same event.</code></pre>
+  <p class="caption">Numeric ledger + dedup rules inside the generation grounding block &mdash; <code class="fileref">agent.py:2140</code></p>
+
+  <h3 id="rule-8-fidelity">Learning rule 8: QUANTITATIVE FIDELITY binds numbers to clauses</h3>
+  <p>During background learning the extractor must keep every number with its owner, measured action/property, event/item, and qualifier, and must never drop numbers on ADD/UPDATE. The third line is the key anti-misattribution guard: numbers in subordinate or relative clauses belong to that clause's grammatical subject, NOT automatically to the user or the nearest person &mdash; exactly the "concert raised over $5,000" case.</p>
+  <pre><code class="language-text">8. QUANTITATIVE FIDELITY:
+    Preserve every number with its owner, measured action/property, event/item, and qualifier. Do not drop numbers during ADD or UPDATE.
+    If the user's text contains a number or measurement (e.g., "5-hour", "$40", "3 weeks", "12 items"), that exact number must appear in the extracted memory. Resolve dangling numbers to their noun using surrounding context.
+    Values in subordinate or relative clauses belong to the grammatical subject of that clause, not automatically to the user or nearest person.</code></pre>
+  <p class="caption">Learning prompt rule 8, the storage-side numeric binding contract &mdash; <code class="fileref">agent.py:2905</code></p>
+
+  <h3 id="rule-10-precision">Learning rule 10: precision hierarchy with worked example</h3>
+  <p>NUMERIC PRECISION CONSOLIDATION defines a strict ordering and forbids overwriting an exact value with a vaguer restatement. If a new mention repeats the event with a less precise number and no new info, the learner outputs no action; if it adds detail, it keeps the most precise number AND the new detail. The prompt ships a concrete correct/wrong pair so the model cannot collapse "$300" into "about $300".</p>
+  <pre><code class="language-text">10. NUMERIC PRECISION CONSOLIDATION:
+    For the same real-world event/item, prefer the most precise numeric form:
+    exact unqualified value &gt; qualified value ("about", "over", "at least") &gt; range &gt; vague quantity.
+
+    Never replace an existing exact unqualified value with a less precise restatement.
+    If new text repeats the same event/item with a less precise number and adds no new non-numeric details, output no action.
+    If new text adds useful details, update the memory while preserving the most precise known number and the new details.
+
+    General example:
+    Old memory: "User bought a monitor for $300 on May 2, 2023."
+    New text: "The monitor cost about $300 and has a USB-C hub."
+    Correct update: "User bought a monitor for $300 on May 2, 2023; it was later described as costing about $300 and has a USB-C hub."
+    Wrong update: "User bought a monitor for about $300."</code></pre>
+  <p class="caption">The precision hierarchy, no-downgrade rule, and worked example &mdash; <code class="fileref">agent.py:2919</code></p>
+
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Rank</th><th>Form</th><th>Example</th><th>Summed in exact total?</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Exact unqualified</td><td>$300, 5-hour</td><td><span class="badge">yes</span></td></tr>
+        <tr><td>2</td><td>Qualified</td><td>about, over, at least</td><td><span class="badge badge--warn">no (lower bound)</span></td></tr>
+        <tr><td>3</td><td>Range</td><td>$200&ndash;$400</td><td><span class="badge badge--warn">no</span></td></tr>
+        <tr><td>4</td><td>Vague quantity</td><td>a few, several</td><td><span class="badge badge--warn">no</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="caption">Qualified, range, and vague values are excluded from exact totals unless the user explicitly asks for a minimum, estimate, or range (README:321).</p>
+
+  <h3 id="query-4">Query 4 preserves literal numeric units for recall</h3>
+  <p>Before a ledger can be built, numeric memories must actually be retrieved. The retrieval decomposition prompt dedicates Query 4 to a comma-separated "Literal Unit &amp; Noun Net" of only the exact nouns, numbers, and quantitative units from the prompt, with no added "User", no verbs, and no synonyms. For time/count questions it must include unit words.</p>
+  <pre><code class="language-text">- Query 4 (Literal Unit &amp; Noun Net): A raw, comma-separated list of ONLY the exact nouns, numbers, and quantitative units (e.g., hours, dollars, three) from the prompt. DO NOT add the word "User". Keep it strictly to the user's literal vocabulary. DO NOT include verbs. DO NOT use synonyms. Keep it under 6 words.</code></pre>
+  <p class="caption">Query 4 keeps literal numeric vocabulary for hybrid recall &mdash; <code class="fileref">agent.py:1559</code> (unit-word requirement at <code class="fileref">agent.py:1583</code>)</p>
+</section>
+
+<section id="deep">
+  <h2 id="deep-h">Deep Dive &amp; Edge Cases</h2>
+
+  <details>
+    <summary>Conflict table for divergent numeric values (and how the fallback pass differs)</summary>
+    <p>When two memories carry different values for the same attribute, the generation node materializes a conflict table, compares dates and memory types, and decides supersession; REQUIRED_DATA is reserved for genuinely unresolvable conflicts.</p>
+    <pre><code class="language-text">CONFLICT RESOLUTION RULE:
+    If multiple memories describe different values for the same attribute, build a conflict table, compare dates, compare memory types, determine whether the newer memory supersedes the older memory, and only return REQUIRED_DATA when the conflict cannot be resolved from retrieved evidence.</code></pre>
+    <p class="caption">Primary generation pass &mdash; <code class="fileref">agent.py:2164</code></p>
+    <p>In the strict <a href="self-correcting-retrieval.html#overview">fallback</a> (second) pass the same table ends differently: an unresolved conflict must say the information is not enough rather than emit another recovery flag &mdash; numeric conflicts terminate conservatively after recovery.</p>
+    <pre><code class="language-text">CONFLICT RESOLUTION RULE:
+If multiple memories describe different values for the same attribute, build a conflict table, compare dates, compare memory types, determine whether the newer memory supersedes the older memory, and state the best-supported resolution. Because this is fallback mode, if the conflict still cannot be resolved, say the information is not enough.</code></pre>
+    <p class="caption">Fallback-pass variant &mdash; <code class="fileref">agent.py:2510</code></p>
+  </details>
+
+  <details>
+    <summary>Numeric cross-contamination is a REQUIRED_DATA trigger, not a guess</summary>
+    <p>The REQUIRED_DATA protocol explicitly forbids borrowing numbers across storylines: if context has the needed numbers but they belong to a different target, the model must trigger <a href="self-correcting-retrieval.html#overview">REQUIRED_DATA</a> rather than compute.</p>
+    <pre><code class="language-text">- Ambiguous References &amp; Cross-Contamination (CRITICAL): The user asks about a generic location, event, or item (e.g., "the airport", "the hotel", "the wedding") and your retrieved context contains MULTIPLE distinct entities of that type (e.g., a trip to Mumbai AND a trip to Tokyo). You are FORBIDDEN from mixing facts, prices, or timelines between different storylines to force an answer. You must trigger REQUIRED_DATA to clarify which specific entity they mean.</code></pre>
+    <p class="caption">Numeric scope isolation enforced at retrieval-recovery time &mdash; <code class="fileref">agent.py:2023</code> (scope-mismatch sibling at <code class="fileref">agent.py:2019</code>)</p>
+  </details>
+
+  <details>
+    <summary>Partial-qualifier disclosure: transparent totals when a label is missing</summary>
+    <p>For aggregation questions where the requested qualifier label is missing but a small, unambiguous set of completed targets carries the needed numeric values, the model does not refuse outright. If the question asks for N targets and exactly N matching completed targets exist, it computes the total but must state the missing qualifier, list the targets with their dates/values, and never invent the missing label.</p>
+    <pre><code class="language-text">- For aggregation questions where exact requested qualifiers are partially missing but the retrieved context contains a small, unambiguous set of matching completed targets with the needed numeric values, do not refuse solely because the qualifier label is missing. If the question asks for N targets and the retrieved context contains exactly N matching completed targets with the needed values, compute the result with a caveat about the missing qualifier label. Answer transparently: state that the requested qualifier was not found/preserved, list the matching completed targets actually found with their available dates/values, and then provide the supported total. Do not invent missing qualifiers.</code></pre>
+    <p class="caption">Transparent numeric totals when a qualifier label is missing &mdash; <code class="fileref">agent.py:2146</code> (paired REQUIRED_DATA carve-out at <code class="fileref">agent.py:2170</code>)</p>
+  </details>
+
+  <details>
+    <summary>Structured/ordered numeric units bypass the LLM summarizer</summary>
+    <p>Deterministic <a href="structured-artifacts.html#overview">extractors</a> (<code class="fileref">agent.py:694</code> <code>_clip_exact_unit</code>, <code class="fileref">agent.py:701</code> <code>extract_ordered_sequence_memories</code>) preserve exact item numbers and adjacent transitions that LLM summaries tend to compress. The learning prompt reinforces this with an explicit example.</p>
+    <pre><code class="language-text">EXACT ORDERED SEQUENCE PRESERVATION (CRITICAL): If the interaction contains a recorded game, score sheet, ordered notation, step list, timeline, numbered answer, route, or other sequence, preserve exact item numbers, symbols, labels, and adjacent transitions. For example, store the exact transition 'after item 27, item 28 was ...' rather than only 'the sequence continued'.</code></pre>
+    <p class="caption">Protects numbered sequences, scores, and notation that quantitative questions later probe &mdash; <code class="fileref">agent.py:2718</code></p>
+  </details>
+
+  <details>
+    <summary>Why the protocol is split across two LLM calls</summary>
+    <p>Fidelity and precision must be guaranteed when a memory is <em>written</em> (you cannot recover a number you dropped), while aggregation correctness and scope isolation are query-dependent and only knowable at answer time. Separating them lets each model &mdash; <code>learn_llm</code> (<code class="fileref">agent.py:75</code>) vs <code>gen_llm</code> (<code class="fileref">agent.py:67</code>), both <span class="badge badge--model">gpt-4.1</span> &mdash; enforce the half it controls. The ledger discipline mirrors the <code>&lt;thinking&gt;</code> evidence-table requirement at <code class="fileref">agent.py:2183</code>.</p>
+  </details>
+</section>
+
+<section id="gotchas">
+  <h2 id="gotchas-h">Insights &amp; Gotchas</h2>
+
+  <div class="callout callout--gotcha">
+    <p class="callout__title">"QUANTITATIVE FIDELITY" lives in the LEARNING prompt, not generation</p>
+    <p>There is exactly one occurrence of QUANTITATIVE FIDELITY (<code class="fileref">agent.py:2905</code>) and it sits inside the learning consolidation prompt, not the generation node. The generation node's numeric logic is instead the ledger rule (<code class="fileref">agent.py:2140</code>), the conflict table (<code class="fileref">agent.py:2164</code>), and the cross-contamination trigger (<code class="fileref">agent.py:2023</code>). Treat QUANTITATIVE FIDELITY as a storage-time rule and the numeric ledger as the answer-time rule.</p>
+  </div>
+
+  <div class="callout callout--surprise">
+    <p class="callout__title">Exact-vs-qualified wording is ignored for dedup but decisive for retention</p>
+    <p>Two rules pull opposite directions on purpose. When deciding if two memories are the SAME event, the learner ignores exact-vs-qualified numeric wording (<code class="fileref">agent.py:2885</code>) so "$300" and "about $300" merge. But when WRITING the merged memory, rule 10 forces keeping the more precise "$300" (<code class="fileref">agent.py:2888</code>, <code class="fileref">agent.py:2923</code>). Same number, two different jobs.</p>
+  </div>
+
+  <div class="callout callout--warning">
+    <p class="callout__title">Numbers in subordinate clauses are easy to misattribute</p>
+    <p><code class="fileref">agent.py:2908</code> specifically warns that values in subordinate/relative clauses belong to the clause's grammatical subject, not the user or nearest person. This is the single line preventing "a concert which raised over $5,000" from being learned as the user raising $5,000. Dangling/incomplete numbers ("the 3-hour", "the 400-page") must be resolved to their noun via surrounding context (<code class="fileref">agent.py:2895</code>, <code class="fileref">agent.py:2907</code>).</p>
+  </div>
+
+  <div class="callout callout--insight">
+    <p class="callout__title">Lower-bound exclusion is a README correctness rule with no single code line</p>
+    <p>"It is also a lower-bound value, not an exact addend" and "Quarq sums only exact unqualified values unless the user explicitly asks for a minimum, estimate, or range" appear in README:319-321. In <code>agent.py</code> this is enforced indirectly: rule 10's hierarchy classifies "over"/"at least" as qualified (<code class="fileref">agent.py:2921</code>), and the ledger rule sums ACCEPT rows (<code class="fileref">agent.py:2140</code>), but no single prompt line literally says "exclude lower bounds from the sum". The README is the most explicit articulation.</p>
+  </div>
+
+  <div class="callout callout--design">
+    <p class="callout__title">The ledger forbids answering from the most salient row</p>
+    <p>A frequent LLM error on totals is to read the latest or most prominent memory and report its number as the answer. <code class="fileref">agent.py:2140</code> explicitly bans this: "Do not answer from only the most recent or most salient row. Sum/count every unique ACCEPT row in scope." Combined with same-event dedup (<code class="fileref">agent.py:2141</code>) this targets both under-counting and double-counting.</p>
+  </div>
+
+  <div class="callout callout--note">
+    <p class="callout__title">The fallback pass changes the conflict-table endgame</p>
+    <p>The conflict-table rule appears twice. In the primary generation prompt (<code class="fileref">agent.py:2164</code>) an unresolved conflict yields REQUIRED_DATA. In the strict fallback prompt (<code class="fileref">agent.py:2510</code>) the same table, if still unresolved, must instead declare "the information is not enough" &mdash; no second recovery loop.</p>
+  </div>
+</section>
+
+<section id="related">
+  <h2 id="related-h">Related</h2>
+  <div class="relbox">
+    <div>
+      <h4>Uses</h4>
+      <ul>
+        <li><a href="retrieval-pipeline.html#concepts">Retrieval Pipeline</a> &mdash; Query 4 recalls literal numeric units</li>
+        <li><a href="learning-pipeline.html#overview">Learning Pipeline</a> &mdash; rules 8 &amp; 10 bind and consolidate numbers</li>
+        <li><a href="structured-artifacts.html#overview">Structured Artifacts</a> &mdash; deterministic extractors preserve exact units</li>
+      </ul>
+    </div>
+    <div>
+      <h4>Used by</h4>
+      <ul>
+        <li><a href="generation.html#overview">Generation &amp; ReAct</a> &mdash; builds the numeric ledger before computing</li>
+        <li><a href="self-correcting-retrieval.html#overview">Self-Correcting Retrieval</a> &mdash; cross-contamination &amp; conflict escalate here</li>
+        <li><a href="memory-system.html#overview">Memory System</a> &mdash; stores the bound, precision-consolidated numbers</li>
+      </ul>
+    </div>
+    <div>
+      <h4>See also</h4>
+      <ul>
+        <li><a href="temporal-reasoning.html#overview">Temporal Reasoning</a> &mdash; the parallel protocol for dates/times</li>
+        <li><a href="surprises.html#overview">Surprises &amp; Gotchas</a> &mdash; more non-obvious numeric edges</li>
+        <li><a href="glossary.html#overview">Glossary</a> &mdash; index of every concept</li>
+      </ul>
+    </div>
+  </div>
+  <div class="pill-links">
+    <a href="generation.html#implementation">Ledger in generation</a>
+    <a href="learning-pipeline.html#implementation">Consolidation rules</a>
+    <a href="retrieval-pipeline.html#implementation">Query decomposition</a>
+    <a href="self-correcting-retrieval.html#concepts">REQUIRED_DATA</a>
+    <a href="temporal-reasoning.html#concepts">Temporal Truth Protocol</a>
+  </div>
+</section>
+    </main>
+    <nav id="toc"></nav>
+  </div></div>
+  <footer class="page-footer"></footer>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

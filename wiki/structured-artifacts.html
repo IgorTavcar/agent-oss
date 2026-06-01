@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Structured Artifacts · Quarq Agent Wiki</title>
+<meta name="description" content="A deterministic, regex-driven extractor layer in `agent.py` runs alongside normal prose learning during Episodic memory consolidation. It mines artifa">
+<meta name="generator" content="quarq-wiki">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"TechArticle","headline":"Structured Artifacts - Quarq Agent","description":"A deterministic, regex-driven extractor layer in `agent.py` runs alongside normal prose learning during Episodic memory consolidation. It mines artifa","about":"Quarq Agent codebase","isPartOf":{"@type":"WebSite","name":"Quarq Agent Wiki"},"keywords":"Structured artifact unit, extract_structured_artifact_memories, artifact_context, Exact-duplicate blocking, Vector duplicate check, Force-append fallback, Named list anchor, Ordered sequence transition/excerpt"}
+</script>
+</head>
+<body data-page="structured-artifacts">
+<div class="scrim"></div>
+<aside id="sidebar"></aside>
+<div class="page">
+  <header id="topbar">
+    <button id="menu-toggle" aria-label="Toggle navigation">&#9776;</button>
+    <nav id="breadcrumb"></nav>
+    <div id="search-box">
+      <input id="search-input" type="search" placeholder="Search the wiki...  (press /)" autocomplete="off" spellcheck="false">
+      <div id="search-results"></div>
+    </div>
+    <button id="theme-toggle" aria-label="Toggle theme">&#9728;&#65039;</button>
+  </header>
+  <div class="content"><div class="content-grid">
+    <main class="content-inner">
+<div class="page-title-wrap">
+  <div class="eyebrow">Memory &amp; Retrieval</div>
+  <h1>Structured Artifacts</h1>
+  <p class="lead">Deterministic regex extractors that preserve verbatim table rows, list items, and ordered sequences as capped Episodic memories the learning LLM would otherwise compress.</p>
+  <div class="tag-row">
+    <span class="badge badge--type">Episodic-only</span>
+    <span class="badge badge--concept">deterministic extraction</span>
+    <span class="badge badge--concept">verbatim preservation</span>
+    <span class="badge badge--warn">MAX_STRUCTURED_ARTIFACT_MEMORIES=60</span>
+    <span class="badge badge--model">agent.py:787</span>
+  </div>
+</div>
+
+<section id="overview">
+  <h2 id="overview-h">Overview</h2>
+  <div class="summary">
+    <p>A deterministic, regex-driven extractor layer in <code class="fileref">agent.py</code> runs alongside normal prose learning during <a href="learning-pipeline.html#overview">Episodic memory consolidation</a>. It mines artifact-shaped text (markdown table rows, explicit <code>::title:: == desc</code> blocks, named recommendation list items, factual numbered items, and ordered sequences) into verbatim "memory units" that summarization would otherwise compress away. Each surviving unit is injected into the learning prompt as mandatory evidence and force-appended as an Episodic <code>ADD</code> whenever the LLM omits it, then passed through the normal <a href="vector-store.html#implementation">duplicate/embedding path</a>. Output is capped at 60 units total and 10 list items per block to keep extraction high-signal rather than memorizing every line.</p>
+  </div>
+  <p>The motivation is simple: the <a href="learning-pipeline.html#concepts">learning model</a> is good at narrative facts but tends to summarize tables, lists, and step sequences and drop the exact row/cell/step data that future recall questions target. Deterministic extraction preserves that artifact shape verbatim while the LLM still handles general prose. The two paths are additive, not exclusive.</p>
+  <pre class="mermaid">flowchart TD
+  L[learn_memory / broad episodic] --&gt;|Episodic only| A[extract_structured_artifact_memories]
+  A --&gt; T[markdown table rows]
+  A --&gt; B[explicit blocks]
+  A --&gt; LI[named list items]
+  A --&gt; FN[factual numbered]
+  A --&gt; OS[ordered sequences]
+  T &amp; B &amp; LI &amp; FN &amp; OS --&gt; D[_dedupe_keep_order + cap 60]
+  D --&gt;|prompt evidence| M[learning LLM]
+  D --&gt;|force-append omitted| X[execute_actions]
+  M --&gt; X
+  X --&gt;|exact-dup + 0.95 vector skip| S[(Episodic FAISS)]</pre>
+  <div class="pill-links">
+    <a href="learning-pipeline.html#overview">Learning Pipeline</a>
+    <a href="memory-system.html#concepts">Episodic memory</a>
+    <a href="vector-store.html#implementation">Dedup &amp; embeddings</a>
+    <a href="data-flow.html#overview">Request Lifecycle</a>
+  </div>
+</section>
+
+<section id="concepts">
+  <h2 id="concepts-h">Key Concepts</h2>
+  <dl class="deflist">
+    <dt>Structured artifact unit</dt>
+    <dd>A single deterministically-extracted memory string like <code>"On &lt;time&gt;, in &lt;context&gt;, table row &lt;label&gt;: &lt;k=v&gt;; ..."</code> produced by a regex extractor, distinct from LLM-summarized prose memories.</dd>
+
+    <dt><code>extract_structured_artifact_memories</code></dt>
+    <dd>The aggregator (<code class="fileref">agent.py:787</code>) that fans out to 5 sub-extractors, dedupes, and truncates to <code>MAX_STRUCTURED_ARTIFACT_MEMORIES</code> (60). It is the single entry point used by the learning passes.</dd>
+
+    <dt><code>artifact_context</code></dt>
+    <dd>A whitespace-normalized, 220-char-truncated slice of the source user prompt (<code class="fileref">agent.py:2748-2749</code>) embedded in every unit string so each unit carries provenance of which request generated it.</dd>
+
+    <dt>Exact-duplicate blocking</dt>
+    <dd>In <code>_execute_add_batch_locked</code> (<code class="fileref">agent.py:1117-1132</code>), ADD contents are whitespace-collapsed and lowercased; any content already present in <code>self.memories</code> or earlier in the same batch is skipped before embedding.</dd>
+
+    <dt>Vector duplicate check</dt>
+    <dd>After embedding, each ADD vector is searched against the FAISS index; a top-1 cosine score <code>&gt;= 0.95</code> (<code class="fileref">agent.py:1152-1156</code>) skips the ADD as a near-duplicate. See <a href="vector-store.html#concepts">Vector Store</a>.</dd>
+
+    <dt>Force-append fallback</dt>
+    <dd>After the learning LLM returns its JSON actions, any structured unit not already present as an action's content is appended as <code>{"action":"ADD"}</code> (<code class="fileref">agent.py:2985-2988</code>, <code class="fileref">agent.py:3165-3168</code>), guaranteeing units survive LLM omission.</dd>
+
+    <dt>Named list anchor</dt>
+    <dd><code>_has_named_list_anchor</code> (<code class="fileref">agent.py:552</code>) heuristic that accepts a list item only if its title looks like a named entity (&gt;=2 capitalized words, an acronym/number, or one capital not in a generic verb starter set), rejecting generic step labels like "Preheat...".</dd>
+
+    <dt>Ordered sequence transition/excerpt</dt>
+    <dd><code>extract_ordered_sequence_memories</code> (<code class="fileref">agent.py:701</code>) emits adjacent-pair transitions (num n -&gt; n+1), multi-item run excerpts, and exact single-line ordered statements, preserving step order LLMs often flatten. Feeds <a href="quantitative-reasoning.html#overview">quantitative</a> and <a href="temporal-reasoning.html#overview">temporal</a> recall.</dd>
+
+    <dt><code>MAX_ARTIFACT_LIST_ITEMS_PER_BLOCK</code></dt>
+    <dd>Per-contiguous-block cap of 10 (<code class="fileref">agent.py:360</code>) applied independently in the list-item and factual-numbered-item extractors; the counter resets on any non-item line.</dd>
+  </dl>
+</section>
+
+<section id="implementation">
+  <h2 id="implementation-h">Implementation Highlights</h2>
+
+  <h3 id="aggregator">Aggregator: 5 extractors, dedupe, cap at 60</h3>
+  <p><code>extract_structured_artifact_memories</code> is the sole public entry point. It concatenates the outputs of the markdown-table-row, explicit-block, list-item, factual-numbered-item, and ordered-sequence extractors, runs <code>_dedupe_keep_order</code>, then slices to <code>MAX_STRUCTURED_ARTIFACT_MEMORIES</code>. The inline comment deliberately excludes generic headings/sections/<code>Label:value</code> lines, leaving them to the learning model to avoid flooding Episodic memory.</p>
+  <pre><code class="language-python">    memories = []
+    memories.extend(extract_markdown_table_row_memories(text, current_time))
+    memories.extend(
+        extract_explicit_artifact_block_memories(
+            text,
+            current_time,
+            artifact_context,
+        )
+    )
+    memories.extend(extract_artifact_list_item_memories(text, current_time, artifact_context))
+    memories.extend(
+        extract_factual_numbered_item_memories(text, current_time, artifact_context)
+    )
+    memories.extend(extract_ordered_sequence_memories(text, current_time, artifact_context))
+
+    # Keep deterministic extraction high-signal only. Generic headings, numbered
+    # sections, and `Label: value` lines are intentionally left to the learning
+    # model because extracting all of them floods Episodic memory. List extraction
+    # is restricted to named recommendation/artifact items and capped per block.
+    return _dedupe_keep_order(memories)[:MAX_STRUCTURED_ARTIFACT_MEMORIES]</code></pre>
+  <p class="caption"><code class="fileref">agent.py:792-811</code> — fan-out + dedupe + 60-cap</p>
+
+  <h3 id="table-rows">Markdown table rows as key=value memories</h3>
+  <p><code>extract_markdown_table_row_memories</code> scans for a header line plus a separator row (<code>:---:</code>), collects data rows, and grabs up to 3 preceding non-table lines as context. Each row becomes <code>"in &lt;context&gt;, table row &lt;header value&gt;: H = V; ..."</code>. The docstring states the explicit purpose: the learning LLM may summarize a table and drop row/cell mappings, so these deterministic rows preserve the artifact shape before compression.</p>
+  <pre><code class="language-python">            row_label = f"{first_header} {first_value}".strip()
+            if row_label == "row":
+                row_label = f"row {row_num}"
+
+            prefix = f"On {current_time}, " if current_time else ""
+            row_memories.append(
+                f"{prefix}in {context}, table row {row_label}: "
+                + "; ".join(cell_pairs)
+                + "."
+            )</code></pre>
+  <p class="caption"><code class="fileref">agent.py:922-931</code> — row-level memory string assembly</p>
+
+  <h3 id="list-items">List items: context signal AND named-entity anchor</h3>
+  <p><code>extract_artifact_list_item_memories</code> only fires when a context-signal regex matches (<code>recommend|suggest|restaurant|itinerary|recipe|...</code>), then requires <code>_split_named_list_item</code> to find a title/description split (desc &gt;= 8 chars) AND <code>_has_named_list_anchor</code> to confirm the title is a named entity. This double gate keeps <code>"1. The Sugar Factory - ..."</code> but rejects generic step lists. The per-block counter caps output at 10 and resets on each non-item line.</p>
+  <pre><code class="language-python">        context_blob = f"{artifact_context} {current_context} {clean}"
+        if not context_signal_re.search(context_blob):
+            continue
+
+        if block_count &gt;= MAX_ARTIFACT_LIST_ITEMS_PER_BLOCK:
+            continue
+
+        split = _split_named_list_item(match.group(1))
+        if not split:
+            continue
+
+        title, desc = split
+        if not _has_named_list_anchor(title):
+            continue</code></pre>
+  <p class="caption"><code class="fileref">agent.py:620-633</code> — triple gate: context signal, split, named anchor</p>
+
+  <h3 id="factual-numbered">Factual numbered items need an answerable detail</h3>
+  <p><code>extract_factual_numbered_item_memories</code> keeps numbered items only if the body carries a digit/currency/percent symbol, a quoted phrase, an ALL-CAPS token, or &gt;=2 capitalized words. This targets fact-bearing numbered examples (prices, named entities, quotes) while discarding narrative steps, and is also capped at 10 per block.</p>
+  <pre><code class="language-python">        has_answerable_detail = bool(
+            re.search(r"\d|[$€£¥%]", body)
+            or re.search(r"[\"'“”][^\"'“”]{2,80}[\"'“”]", body)
+            or re.search(r"\b[A-Z]{2,}\b", body)
+            or len(re.findall(r"\b[A-Z][A-Za-z0-9&'+-]*\b", body)) &gt;= 2
+        )
+        if not has_answerable_detail:
+            continue</code></pre>
+  <p class="caption"><code class="fileref">agent.py:668-675</code> — answerable-detail heuristic</p>
+
+  <h3 id="ordered-sequences">Ordered sequences captured three ways</h3>
+  <p><code>ORDERED_SEQUENCE_MARKER_RE</code> finds numbered markers (<code>1.</code> / <code>2)</code> / <code>3:</code>) in whitespace-normalized text. The extractor emits: (1) adjacent transition pairs when num increments by 1 within 900 chars, (2) run excerpts (&gt;=2 consecutive items, clipped to 700 chars), and (3) per-line exact ordered statements (&lt;=280 chars, conversational prefixes stripped). The docstring's intent is to preserve exact ordered units that LLM summaries often compress.</p>
+  <pre><code class="language-python">ORDERED_SEQUENCE_MARKER_RE = re.compile(
+    r"(?&lt;![\w.])(?P&lt;num&gt;\d{1,4})(?P&lt;sep&gt;\.{1,3}|[):])\s+"
+)</code></pre>
+  <p class="caption"><code class="fileref">agent.py:689-691</code> — ordered-sequence marker regex</p>
+
+  <h3 id="prompt-injection">Mandatory prompt evidence, then force-append</h3>
+  <p>During <code>learn_memory</code> the units are rendered as a <code>STRUCTURED ARTIFACT UNITS</code> bullet list in the learning prompt with instructions to preserve each as its own ADD. After the LLM responds, the code computes the set of action contents and appends an ADD for every structured unit not already present, so units cannot be silently dropped. The same pattern repeats in <code>learn_broad_episodic_memory</code> under <code>STRUCTURED EXACT UNITS</code>.</p>
+  <pre><code class="language-python">            if memory_type == "Episodic":
+                existing_contents = {
+                    str(act.get("content", "")).strip()
+                    for act in actions
+                    if isinstance(act, dict)
+                }
+                for memory in structured_artifact_memories:
+                    if memory not in existing_contents:
+                        actions.append({"action": "ADD", "content": memory})
+                        existing_contents.add(memory)</code></pre>
+  <p class="caption"><code class="fileref">agent.py:2979-2988</code> — force-append omitted units as Episodic ADDs</p>
+
+  <h3 id="add-pipeline">Units flow through the standard ADD dedup path</h3>
+  <p>All appended units go through <code>db.execute_actions</code>, which batches ADDs and calls <code>_execute_add_batch_locked</code>: exact-duplicate blocking (whitespace-collapsed + lowercased content compared against existing and intra-batch contents), batch embedding via <code>aembed_documents</code>, then a per-vector FAISS top-1 score <code>&gt;= 0.95</code> near-duplicate skip. There is no special storage for artifact units — they become ordinary Episodic memories (see <a href="vector-store.html#implementation">Vector Store</a>).</p>
+  <pre><code class="language-python">            normalized_content = re.sub(r"\s+", " ", content).lower()
+            if normalized_content in seen_contents:
+                print(f"🔄 [Memory] Skipped exact duplicate {self.memory_type} ADD.")
+                continue
+
+            seen_contents.add(normalized_content)
+            unique_actions.append((action, content))</code></pre>
+  <p class="caption"><code class="fileref">agent.py:1127-1133</code> — exact-duplicate blocking before embedding</p>
+
+  <h3 id="constants">Constants &amp; caps</h3>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Constant / threshold</th><th>Value</th><th>Where</th><th>Effect</th></tr></thead>
+      <tbody>
+        <tr><td><code>MAX_STRUCTURED_ARTIFACT_MEMORIES</code></td><td>60</td><td><code class="fileref">agent.py:359</code></td><td>Total units per learning pass after dedupe</td></tr>
+        <tr><td><code>MAX_ARTIFACT_LIST_ITEMS_PER_BLOCK</code></td><td>10</td><td><code class="fileref">agent.py:360</code></td><td>Per contiguous list block (resets on non-item line)</td></tr>
+        <tr><td><code>artifact_context</code> truncation</td><td>220 chars</td><td><code class="fileref">agent.py:2749</code></td><td>Provenance slice embedded in each unit</td></tr>
+        <tr><td>desc minimum length</td><td>8 chars</td><td><code class="fileref">agent.py:546</code></td><td>Rejects trivial list-item descriptions</td></tr>
+        <tr><td>transition gap window</td><td>900 chars</td><td><code class="fileref">agent.py:735</code></td><td>Max span between adjacent ordered markers</td></tr>
+        <tr><td>excerpt clip</td><td>700 chars</td><td><code class="fileref">agent.py:750-751</code></td><td>Max ordered-run excerpt length</td></tr>
+        <tr><td>exact line cap</td><td>280 chars</td><td><code class="fileref">agent.py:775</code></td><td>Max single-line ordered statement length</td></tr>
+        <tr><td>vector dup threshold</td><td>&gt;= 0.95</td><td><code class="fileref">agent.py:1154</code></td><td>Cosine top-1 skip at storage time</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="deep">
+  <h2 id="deep-h">Deep Dive &amp; Edge Cases</h2>
+
+  <details>
+    <summary>The five live extractors at a glance</summary>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Extractor</th><th>Lines</th><th>Fires on</th><th>Gate</th><th>Cap</th></tr></thead>
+        <tbody>
+          <tr><td><code>extract_markdown_table_row_memories</code></td><td>845-933</td><td>header + <code>:---:</code> separator</td><td>at least one non-empty cell pair (falls back to first column)</td><td>60 (aggregate)</td></tr>
+          <tr><td><code>extract_explicit_artifact_block_memories</code></td><td>494-521</td><td><code>::label:: == value</code></td><td>non-empty label and value</td><td>60 (aggregate)</td></tr>
+          <tr><td><code>extract_artifact_list_item_memories</code></td><td>586-641</td><td><code>- / * / 1.</code> items</td><td>context-signal + title/desc split + named anchor</td><td>10 / block</td></tr>
+          <tr><td><code>extract_factual_numbered_item_memories</code></td><td>644-686</td><td><code>1. / 2)</code> numbered</td><td>answerable-detail heuristic</td><td>10 / block</td></tr>
+          <tr><td><code>extract_ordered_sequence_memories</code></td><td>701-784</td><td>numbered markers</td><td>num increment + char-gap windows</td><td>60 (aggregate)</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </details>
+
+  <details>
+    <summary>Named-anchor heuristic internals (<code>_has_named_list_anchor</code>)</summary>
+    <p>A title qualifies as a named entity if it has &gt;=2 capitalized words, OR any acronym/number token, OR exactly one capitalized word whose first word is not in a generic-verb starter set (<code>add, bake, blend, preheat, whisk, visit, try, ...</code>). This is what lets "The Sugar Factory" or "Camp Nou" through while rejecting "Preheat the oven to 200C".</p>
+    <pre><code class="language-python">    if len(capitalized) &gt;= 2 or acronyms_or_numbers:
+        return True
+
+    first = words[0].lower()
+    if len(capitalized) == 1 and first not in generic_starters:
+        return True
+
+    return False</code></pre>
+    <p class="caption"><code class="fileref">agent.py:576-583</code></p>
+  </details>
+
+  <details>
+    <summary>Ordered sequence: three emission paths</summary>
+    <p>(1) <strong>Transitions</strong> — for each adjacent marker pair where <code>next.num == current.num + 1</code> and the start gap is within 900 chars, emit a <code>"ordered sequence transition: ...; next item ..."</code> unit. (2) <strong>Run excerpts</strong> — consecutive incrementing items (&gt;=2) build a run that is flushed as one excerpt clipped to 700 chars. (3) <strong>Exact statements</strong> — any source line &lt;=280 chars that begins with an ordered marker (after stripping a leading <code>user:/assistant:</code> prefix) is preserved verbatim. All three are then deduped by <code>_dedupe_keep_order</code>.</p>
+  </details>
+
+  <details>
+    <summary>Two-stage dedup: in-function then at-storage</summary>
+    <p><code>_dedupe_keep_order</code> (<code class="fileref">agent.py:233-241</code>) is whitespace-normalized but <em>case-sensitive</em>; it dedupes within each extractor and again in the aggregator before the 60-cap. A second, <em>case-insensitive</em> exact-dup block plus a 0.95 vector check happens later at storage time. A unit can survive in-function dedup but still be dropped at storage if it lowercase-matches an existing memory or is &gt;=0.95 cosine-similar.</p>
+  </details>
+
+  <details>
+    <summary>Where it runs in the learning passes</summary>
+    <p>In <code>learn_memory</code> the extractor runs only when <code>memory_type == "Episodic"</code> (<code class="fileref">agent.py:2753-2761</code>); Semantic/Procedural passes get an empty list. <code>learn_broad_episodic_memory</code> always runs it (it is inherently Episodic) and surfaces the units under <code>STRUCTURED EXACT UNITS</code> with the same force-append guarantee. See <a href="learning-pipeline.html#implementation">Learning Pipeline</a>.</p>
+  </details>
+</section>
+
+<section id="gotchas">
+  <h2 id="gotchas-h">Insights &amp; Gotchas</h2>
+
+  <div class="callout callout--surprise">
+    <p class="callout__title">Four extractors are defined but never called</p>
+    <p><code>extract_table_rows</code> (374), <code>extract_heading_sections</code> (412), <code>extract_list_items</code> (446), and <code>extract_labeled_lines</code> (469) have no callers anywhere in <code>agent.py</code>. They are superseded by the high-signal variants — <code>extract_markdown_table_row_memories</code> replaces <code>extract_table_rows</code> — and the aggregator's comment (<code class="fileref">agent.py:807-810</code>) explains generic headings / numbered sections / <code>Label:value</code> lines are intentionally left to the learning model. (<code class="fileref">agent.py:374-491</code>)</p>
+  </div>
+
+  <div class="callout callout--gotcha">
+    <p class="callout__title">README overstates what is extracted</p>
+    <p>The README's Structured Artifact Learning section lists budgets, timelines, quotes, metrics, ratios, dilutions, music sections, chord/note rows, and chess notation as extracted categories, but no extractor function for those exists. The actual aggregator calls only 5 extractors (table rows, explicit blocks, named list items, factual numbered items, ordered sequences). Such content is captured only incidentally if it happens to match one of those patterns. Trust the code. (<code class="fileref">agent.py:793-805</code> vs <code class="fileref">README.md:189-201</code>)</p>
+  </div>
+
+  <div class="callout callout--design">
+    <p class="callout__title">Structured artifacts are Episodic-only</p>
+    <p>In <code>learn_memory</code> the extractor runs only when <code>memory_type == "Episodic"</code> (<code class="fileref">agent.py:2753-2761</code>); for Semantic/Procedural it yields an empty list. <code>learn_broad_episodic_memory</code> always runs it. So a Semantic learning pass never produces structured units. See the <a href="memory-system.html#concepts">memory layers</a>.</p>
+  </div>
+
+  <div class="callout callout--insight">
+    <p class="callout__title">Per-block cap resets on any non-item line</p>
+    <p>In both list extractors, <code>block_count</code> is reset to 0 whenever a non-matching line is seen (<code class="fileref">agent.py:617</code>, <code class="fileref">agent.py:664</code>). So the 10-item cap is per contiguous run of list lines, not per document — two lists separated by a heading each get their own budget of 10.</p>
+  </div>
+
+  <div class="callout callout--gotcha">
+    <p class="callout__title">Two parallel table parsers with slightly different rules</p>
+    <p>There are two markdown table implementations: the unused <code>extract_table_rows</code> (with <code>_table_cells</code> / <code>_is_table_separator</code>) requires headers &gt;= 2 cells, and the live <code>extract_markdown_table_row_memories</code> (with <code>_split_markdown_table_row</code> / <code>_is_markdown_separator_row</code>) which back-fills missing headers as <code>"Column N"</code> and falls back to including the first column if no other cells have values. Only the latter runs. (<code class="fileref">agent.py:363-409</code> vs <code class="fileref">agent.py:845-933</code>)</p>
+  </div>
+
+  <div class="callout callout--tip">
+    <p class="callout__title">Force-append uses exact string membership, not normalized</p>
+    <p>The omission check at <code class="fileref">agent.py:2986</code> / <code class="fileref">agent.py:3166</code> tests <code>memory not in existing_contents</code> using the raw stripped action contents — so if the LLM rephrases a unit even slightly it counts as omitted and the original verbatim unit is appended too, then both are filtered by the case-insensitive storage dedup only if they collapse to the same lowercased string.</p>
+  </div>
+
+  <div class="callout callout--note">
+    <p class="callout__title">Provenance baked into every unit</p>
+    <p>Each unit is a standalone sentence (<code>"On &lt;time&gt;, in &lt;context&gt;, table row ..."</code>) carrying both when it was learned and which request produced it, so it stays useful when retrieved out of context — aiding <a href="temporal-reasoning.html#overview">temporal</a> and provenance reasoning.</p>
+  </div>
+</section>
+
+<section id="related">
+  <h2 id="related-h">Related</h2>
+  <div class="relbox">
+    <div>
+      <h4>Uses</h4>
+      <ul>
+        <li><a href="vector-store.html#implementation">Vector Store</a> — ADD dedup, embeddings, 0.95 skip</li>
+        <li><a href="memory-system.html#concepts">Memory System</a> — Episodic layer the units land in</li>
+      </ul>
+    </div>
+    <div>
+      <h4>Used by</h4>
+      <ul>
+        <li><a href="learning-pipeline.html#implementation">Learning Pipeline</a> — runs the extractor + force-append</li>
+        <li><a href="data-flow.html#overview">Request Lifecycle</a> — fires during the learn step</li>
+        <li><a href="quantitative-reasoning.html#overview">Quantitative Reasoning</a> — recalls exact rows/numbers</li>
+        <li><a href="temporal-reasoning.html#overview">Temporal Reasoning</a> — preserved ordered/dated units</li>
+      </ul>
+    </div>
+    <div>
+      <h4>See also</h4>
+      <ul>
+        <li><a href="retrieval-pipeline.html#overview">Retrieval Pipeline</a> — how units are later recalled</li>
+        <li><a href="surprises.html#overview">Surprises &amp; Gotchas</a> — unused legacy extractors</li>
+        <li><a href="glossary.html#overview">Glossary</a> — concept index</li>
+      </ul>
+    </div>
+  </div>
+</section>
+    </main>
+    <nav id="toc"></nav>
+  </div></div>
+  <footer class="page-footer"></footer>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

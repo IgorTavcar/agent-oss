@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Surprises & Gotchas · Quarq Agent Wiki</title>
+<meta name="description" content="Clever patterns, sharp edges, and non-obvious decisions across the codebase.">
+<meta name="generator" content="quarq-wiki">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"TechArticle","headline":"Surprises & Gotchas - Quarq Agent","description":"Clever patterns, sharp edges, and non-obvious decisions across the codebase.","about":"Quarq Agent codebase","isPartOf":{"@type":"WebSite","name":"Quarq Agent Wiki"},"keywords":"gotchas, insights, clever patterns, design decisions"}
+</script>
+</head>
+<body data-page="surprises">
+<div class="scrim"></div>
+<aside id="sidebar"></aside>
+<div class="page">
+  <header id="topbar">
+    <button id="menu-toggle" aria-label="Toggle navigation">&#9776;</button>
+    <nav id="breadcrumb"></nav>
+    <div id="search-box">
+      <input id="search-input" type="search" placeholder="Search the wiki...  (press /)" autocomplete="off" spellcheck="false">
+      <div id="search-results"></div>
+    </div>
+    <button id="theme-toggle" aria-label="Toggle theme">&#9728;&#65039;</button>
+  </header>
+  <div class="content"><div class="content-grid">
+    <main class="content-inner">
+<div class="title-block">
+  <div class="eyebrow">Meta</div>
+  <h1>Surprises &amp; Gotchas</h1>
+  <p class="lead">A curated index of the codebase's cleverest patterns, sharpest edges, and most misleading code &mdash; the things you would only learn after reading <code>agent.py</code> end to end. Every item links back to the page that owns it.</p>
+  <div class="tag-row">
+    <span class="badge badge--concept">cross-cutting synthesis</span>
+    <span class="badge badge--warn">dead code traps</span>
+    <span class="badge badge--type">load-bearing invariants</span>
+    <span class="badge badge--model">gpt-4.1</span>
+    <span class="badge badge--model">gpt-4o-mini</span>
+  </div>
+</div>
+
+<section id="overview">
+<h2 id="overview-h">Overview</h2>
+<div class="summary">
+<p>This page aggregates the highest-signal non-obvious findings from every area of the Quarq Agent. It is a <strong>map of the surprises</strong>: where the code contradicts its own comments, where a single string format or global set silently underpins correctness, where the README describes intent that the code does not implement, and where a clever design choice is doing more than it looks. Each callout names its source area and links to the page that documents it in full. Read it before you change anything &mdash; several "obvious" edits here will silently break recency sorting, benchmark determinism, or self-correction.</p>
+</div>
+<p>The findings cluster into five themes. <a href="#clever-patterns">Clever patterns</a> are designs worth copying. <a href="#sharp-edges">Sharp edges &amp; dead code</a> are things that mislead a casual reader. <a href="#performance">Performance &amp; concurrency</a> covers the async/latency tradeoffs. <a href="#correctness-traps">Correctness traps</a> are invariants you can break by accident. <a href="#docs-vs-code">Docs vs. code</a> catalogues where comments, docstrings, and the README diverge from reality.</p>
+<p class="callout callout--note" style="margin:0"><span class="callout__title">One rule above all</span> When the README, a docstring, or a comment disagrees with the code, <strong>trust the code</strong>. This codebase carries a multi-provider (Gemini/Supabase) lineage and a partially-disabled graph node, so stale prose is common.</p>
+</section>
+
+<section id="clever-patterns">
+<h2 id="clever-patterns-h">Clever Patterns Worth Copying</h2>
+<p>Designs that solve a real problem elegantly and would generalize to other agents.</p>
+
+<div class="callout callout--insight">
+<p class="callout__title">JSON is the source of truth; the FAISS index is a rebuildable cache</p>
+<p>Full embeddings are persisted inside <code>memories.json</code>, and <code>_load_or_rebuild_index</code> only trusts the on-disk <code>index.faiss</code> when <code>index.ntotal == len(self.memories)</code>; otherwise it rebuilds from the stored embeddings and re-saves &mdash; self-healing on corruption without re-calling the embedding API. See <a href="vector-store.html#gotchas">Vector Store</a> and <a href="memory-system.html#deep">Memory System</a>. <code class="fileref">agent.py:1021</code></p>
+</div>
+
+<div class="callout callout--insight">
+<p class="callout__title">Exact-text dedup runs <em>before</em> embedding to save API cost</p>
+<p>Batch ADD filters normalized-text duplicates against existing and in-batch contents <em>before</em> calling <code>aembed_documents</code> (<code class="fileref">agent.py:1116</code>), so literal repeats never incur an embedding call. The <code>&gt;= 0.95</code> cosine check (<code class="fileref">agent.py:1081</code>) is the second, costlier line of defense for paraphrased near-dupes. Two-stage dedup under one <code>asyncio.Lock</code>. See <a href="vector-store.html#implementation">Vector Store</a>.</p>
+</div>
+
+<div class="callout callout--insight">
+<p class="callout__title">Progressive disclosure: a cheap router never sees the expensive docs</p>
+<p>A <span class="badge badge--model">gpt-4o-mini</span> router (<code>select_skills</code>) sees only one-line skill descriptions and emits skill names; only the survivors' full <code>skill.md</code> reaches the <span class="badge badge--model">gpt-4.1</span> generation prompt. This keeps every prompt small no matter how many skills exist. See <a href="tool-system.html#concepts">Tool System</a>. <code class="fileref">tools/tool_manager.py:68</code></p>
+</div>
+
+<div class="callout callout--insight">
+<p class="callout__title">The model writes its own retry queries</p>
+<p>When generation detects a gap it emits <code>flags:["REQUIRED_DATA"]</code> plus 2&ndash;3 targeted <code>hyde_queries</code>. The runtime dispatches those verbatim into a second FAISS search rather than re-deriving them &mdash; the model already reasoned about the exact missing entity inside its <code>&lt;thinking&gt;</code> block, so it names better search terms than generic code could. See <a href="self-correcting-retrieval.html#concepts">Self-Correcting Retrieval</a>. <code class="fileref">agent.py:2416</code></p>
+</div>
+
+<div class="callout callout--design">
+<p class="callout__title">Hybrid extraction: regex for artifacts, LLM for prose</p>
+<p>Deterministic regex extractors mine verbatim table rows, ordered sequences, and named list items that the learning LLM tends to summarize away &mdash; capped at <code>MAX_STRUCTURED_ARTIFACT_MEMORIES = 60</code> and routed through the <em>same</em> <code>execute_actions</code> ADD pipeline so they inherit dedup for free. The aggregator deliberately leaves generic headings and "Label: value" lines to the LLM to stay high-signal. See <a href="structured-artifacts.html#overview">Structured Artifacts</a>. <code class="fileref">agent.py:807</code></p>
+</div>
+
+<div class="callout callout--design">
+<p class="callout__title">Per-AGENT_ID memory namespacing enables collision-free parallel evals</p>
+<p>All storage lives under <code>local_memory/&lt;sanitized AGENT_ID&gt;/</code>. Reusing an <code>AGENT_ID</code> resumes memory; changing it forks a blank profile. Parallel benchmark workers exploit this by appending <code>_eval_worker_N</code> so concurrent learn/eval cannot collide on disk. See <a href="memory-system.html#concepts">Memory System</a> and <a href="benchmarks.html#deep">Benchmarks</a>. <code class="fileref">agent.py:46</code></p>
+</div>
+
+<div class="callout callout--insight">
+<p class="callout__title">Single integration gateway swallows graph crashes</p>
+<p>Every external caller goes through <code>agent_connector.get_quarq_response</code>, which wraps <code>app.ainvoke</code> in try/except and returns a polite fallback string + empty dicts on failure. So a graph crash yields a <strong>200 with an apology</strong>, not a 500 &mdash; <code>main.py</code>'s own 500 path rarely fires from agent errors. See <a href="api-deployment.html#gotchas">API &amp; Deployment</a>. <code class="fileref">agent_connector.py:68</code></p>
+</div>
+</section>
+
+<section id="sharp-edges">
+<h2 id="sharp-edges-h">Sharp Edges &amp; Dead Code</h2>
+<p>Code that is fully implemented but never runs, or that means the opposite of what its name/comment suggests. Reading these in isolation gives a wrong mental model.</p>
+
+<div class="callout callout--gotcha">
+<p class="callout__title">The "four nodes" are really three live nodes</p>
+<p>Despite the conceptual model, <code>update_memories_node</code> (<code class="fileref">agent.py:3374</code>) is never added to the graph &mdash; the <code>add_node("update_memories", ...)</code>, the conditional edge, and the <code>update_memories -&gt; END</code> edge are all commented out. The compiled graph is <code>START -&gt; retrieve_memories -&gt; route_tools -&gt; generate_response -&gt; END</code>. Learning happens fire-and-forget inside <code>generate_response_node</code> instead. See <a href="architecture.html#gotchas">Architecture</a> and <a href="learning-pipeline.html#gotchas">Learning Pipeline</a>. <code class="fileref">agent.py:3518</code></p>
+</div>
+
+<div class="callout callout--gotcha">
+<p class="callout__title"><code>route_after_generation</code> is dead code that lies about control flow</p>
+<p>It is defined and <em>would</em> route <code>END</code> vs <code>"update_memories"</code> based on <code>skip_learning</code> &mdash; but its <code>add_conditional_edges</code> call is commented out (<code class="fileref">agent.py:3523</code>), and <code>generate_response</code> unconditionally goes to <code>END</code>. Reading only this function would mislead you about the entire learning path. See <a href="architecture.html#concepts">Architecture</a>. <code class="fileref">agent.py:3510</code></p>
+</div>
+
+<div class="callout callout--surprise">
+<p class="callout__title">Four structured-artifact extractors are defined but never called</p>
+<p><code>extract_table_rows</code>, <code>extract_heading_sections</code>, <code>extract_list_items</code>, and <code>extract_labeled_lines</code> (<code class="fileref">agent.py:374</code>&ndash;491) have no callers anywhere. They were superseded by high-signal variants (e.g. <code>extract_markdown_table_row_memories</code>), and the aggregator's comment explains generic headings / numbered sections are intentionally left to the learning model. See <a href="structured-artifacts.html#gotchas">Structured Artifacts</a>.</p>
+</div>
+
+<div class="callout callout--surprise">
+<p class="callout__title">Comments and docstrings reference Gemini, but the model is OpenAI gpt-4.1</p>
+<p><code>extract_pure_text</code>'s docstring says "Gemini's complex list/dict response," <code>get_token_metrics</code> says "LangChain AIMessage," and the section header at <code class="fileref">agent.py:163</code> reads "(Gemini Fix)." The configured model is <code>ChatOpenAI(model="gpt-4.1", temperature=0)</code>. The defensive list/dict content handling is vestigial from a multi-provider lineage. See <a href="generation.html#gotchas">Generation</a> and <a href="evolution.html#overview">Agent Evolution</a>.</p>
+</div>
+
+<div class="callout callout--surprise">
+<p class="callout__title">v2 and v3 import faiss but never use it</p>
+<p>Both <code>agent_v2.py</code> and <code>agent_v3.py</code> <code>import faiss</code>, yet every FAISS reference lives inside a commented-out legacy block; live storage there is Supabase pgvector. The import is dead weight foreshadowing the <code>agent.py</code> local-FAISS pivot. See <a href="evolution.html#gotchas">Agent Evolution</a>. <code class="fileref">agent_v2.py:10</code></p>
+</div>
+
+<div class="callout callout--gotcha">
+<p class="callout__title">Two import-time env guards, one effectively redundant</p>
+<p><code>agent.py</code> raises <code>ValueError</code> at line 43 if <code>OPENAI_API_KEY</code> is missing, then re-checks <code>all([raw_api_key, AGENT_ID])</code> at line 50 &mdash; but <code>AGENT_ID</code> defaults to <code>"local_agent"</code> so it can never be falsy, making the second check only re-guard the key. Importing the gateway triggers both before any request is served. See <a href="api-deployment.html#gotchas">API &amp; Deployment</a>. <code class="fileref">agent.py:43</code></p>
+</div>
+
+<div class="callout callout--warning">
+<p class="callout__title">Debug prints dump full LLM output to stdout in production</p>
+<p>Both generation passes unconditionally print raw model content inside <code>&#128030; [DEBUG]</code> banners (<code class="fileref">agent.py:2383</code> and 2601). These are not gated by any debug flag, so every generation and every fallback leaks full <code>&lt;thinking&gt;</code> + JSON to logs. See <a href="self-correcting-retrieval.html#gotchas">Self-Correcting Retrieval</a>.</p>
+</div>
+</section>
+
+<section id="performance">
+<h2 id="performance-h">Performance &amp; Concurrency</h2>
+<p>Where latency, cost, and async coordination live &mdash; and the throttles that keep them bounded.</p>
+
+<div class="callout callout--insight">
+<p class="callout__title">Latency is serial LLM hops, mitigated by intra-node concurrency</p>
+<p>The critical path is up to five sequential calls: HyDE plan (4o-mini) &rarr; procedural tag routing (4o-mini) &rarr; generation (4.1) &rarr; up to 5 ReAct iterations (4.1) &rarr; optional REQUIRED_DATA fallback (4.1). Within a node, all vector + keyword searches run concurrently via <code>asyncio.gather</code>, and learning is moved entirely off the critical path. See <a href="data-flow.html#deep">Request Lifecycle</a>.</p>
+</div>
+
+<div class="callout callout--insight">
+<p class="callout__title">The learning semaphore throttles work without delaying the user</p>
+<p><code>LEARNING_SEMAPHORE = asyncio.Semaphore(4)</code> is acquired <em>inside</em> <code>bounded_learning</code>, which is itself wrapped in <code>asyncio.create_task</code>. So <code>create_task</code> always returns immediately; if 4 tasks already hold the semaphore, new ones queue suspended at <code>async with</code> rather than block the response. The cap throttles in-flight DB/LLM work, not the answer. See <a href="learning-pipeline.html#concepts">Learning Pipeline</a>. <code class="fileref">agent.py:99</code></p>
+</div>
+
+<div class="callout callout--design">
+<p class="callout__title">Three models split by stakes, not by capability gaps</p>
+<p>High-volume, low-stakes calls (HyDE planning, tag routing, skill routing) run on <span class="badge badge--model">gpt-4o-mini</span>; correctness-critical answer synthesis and memory editing run on <span class="badge badge--model">gpt-4.1</span>; vectors use <span class="badge badge--model">text-embedding-3-large</span>; the offline benchmark judge uses <span class="badge badge--model">gpt-5</span>. See <a href="prompts.html#concepts">Prompt Catalog</a> and <a href="generation.html#overview">Generation</a>.</p>
+</div>
+
+<div class="callout callout--warning">
+<p class="callout__title">Never-drop retry can pin a background task forever</p>
+<p><code>persistent_network_retry</code> loops <code>while True</code> with no max attempts, and the learners pass <code>timeout=None</code> (<code class="fileref">agent.py:133</code>). A <em>deterministic</em> failure inside a learner (not a transient network blip) therefore retries forever, keeping the task in <code>PENDING_LEARNING_TASKS</code>. That would make the benchmark sync barrier and <code>wait_for_pending_learning_before_wipe</code> hang on a task that never completes. See <a href="learning-pipeline.html#gotchas">Learning Pipeline</a>.</p>
+</div>
+
+<div class="callout callout--gotcha">
+<p class="callout__title">Learners retry forever; the write path retries with a deadline</p>
+<p>The three background learning coroutines (<code>learn_vector_memory</code>, <code>learn_broad_episodic_memory</code>, <code>learn_procedural_memory</code>) use <code>@persistent_network_retry(..., timeout=None)</code> &mdash; they <em>never drop</em> a memory (<code class="fileref">agent.py:2667</code>). The store's own <code>execute_actions</code> uses the same decorator but with a bounded <code>timeout=30.0</code> (<code class="fileref">agent.py:1179</code>), while <code>search</code> uses <code>@network_retry(max_retries=4)</code> (<code class="fileref">agent.py:1229</code>) and gives up. So a hung embedding during learning retries forever, but reads fail fast. See <a href="vector-store.html#gotchas">Vector Store</a> &amp; <a href="learning-pipeline.html#gotchas">Learning Pipeline</a>.</p>
+</div>
+
+<div class="callout callout--note">
+<p class="callout__title">Mutations persist eagerly; every write is a full-file rewrite</p>
+<p>Each successful ADD/UPDATE/DELETE calls <code>_save_memories</code>, rewriting both the JSON and the <code>.faiss</code> file &mdash; durable but O(n) per write. <code>search</code>/<code>keyword_search</code> never persist; the one read-time write path is <code>_load_or_rebuild_index</code> rebuilding a stale index. See <a href="vector-store.html#implementation">Vector Store</a>. <code class="fileref">agent.py:992</code></p>
+</div>
+
+<div class="callout callout--warning">
+<p class="callout__title">A full benchmark run costs ~$2,500 &mdash; always sample first</p>
+<p>500 questions at ~$5 each, with the gpt-4o-mini + gpt-4.1 + text-embedding-3-large + gpt-5-judge mix; chunk ingestion alone is ~62.3M input tokens (a lower bound). The README explicitly says run a 1-question or small sample first. See <a href="benchmarks.html#gotchas">Benchmarks</a>. <code class="fileref">README.md:532</code></p>
+</div>
+</section>
+
+<section id="correctness-traps">
+<h2 id="correctness-traps-h">Correctness Traps &amp; Load-Bearing Invariants</h2>
+<p>Implicit contracts that are correct today but enforced by convention, not by the type system. Break one and behavior degrades silently.</p>
+
+<div class="callout callout--gotcha">
+<p class="callout__title">The <code>[STORED_AT] [ID]</code> line is a load-bearing serialization contract</p>
+<p>Recency sorting and prompt cleaning operate on the <em>formatted string</em> produced by <code>_format_memory</code>, re-parsing the UUID and timestamp out of text rather than from record dicts. Dedup regex-extracts the 36-char UUID from <code>[ID: ...]</code> (<code class="fileref">agent.py:1772</code>); recency sort parses <code>[STORED_AT: YYYY-MM-DD HH:MM:SS]</code>. Change <code>_format_memory</code>'s format and recency sorting plus prompt cleaning break silently. See <a href="memory-system.html#gotchas">Memory System</a> and <a href="data-flow.html#deep">Request Lifecycle</a>. <code class="fileref">agent.py:1035</code></p>
+</div>
+
+<div class="callout callout--gotcha">
+<p class="callout__title">JSON ordinal == FAISS ordinal is an invariant, not enforced</p>
+<p><code>search</code> maps a FAISS result index directly into <code>self.memories[idx]</code>. This is only correct because ADD appends to list and index in lockstep, and UPDATE/DELETE rebuild the whole index from the (reordered) list. Any path that mutates <code>self.memories</code> without rebuilding silently returns wrong memories; the <code>idx &lt; len(self.memories)</code> guard is a thin net. See <a href="vector-store.html#gotchas">Vector Store</a>. <code class="fileref">agent.py:1245</code></p>
+</div>
+
+<div class="callout callout--gotcha">
+<p class="callout__title">Two thresholds with opposite meanings: 0.95 vs 0.38</p>
+<p><code>0.95</code> is the dedup threshold at ADD (<code>&gt;=</code> means too similar, <em>skip</em>). <code>0.38</code> is the retrieval relevance floor in <code>search</code> (<code>&lt;</code> means not relevant, <em>drop</em>). Confusing them inverts behavior &mdash; one keeps memories out, the other lets them in. Both are cosine on L2-normalized vectors via <code>IndexFlatIP</code>. See <a href="memory-system.html#gotchas">Memory System</a> and <a href="vector-store.html#concepts">Vector Store</a>. <code class="fileref">agent.py:1229</code></p>
+</div>
+
+<div class="callout callout--warning">
+<p class="callout__title">The <code>search()</code> default threshold is rarely the one used</p>
+<p><code>search</code> defaults to <code>threshold=0.38</code>, but the live pipeline overrides it per request: <code>current_threshold = 0.28 if search_mode == "deep" else 0.38</code> (<code class="fileref">agent.py:1744</code>), and the REQUIRED_DATA fallback hardcodes <code>0.28</code> (<code class="fileref">agent.py:2420</code>). The "dynamic thresholds" are enforced by callers, not the method default. See <a href="retrieval-pipeline.html#gotchas">Retrieval Pipeline</a>.</p>
+</div>
+
+<div class="callout callout--gotcha">
+<p class="callout__title"><code>skip_learning</code> has two distinct effects in two nodes</p>
+<p>It (a) suppresses the background learning task at the end of <code>generate_response_node</code> (<code class="fileref">agent.py:2635</code>) <em>and</em> (b) turns <code>retrieve_memories_node</code> into a sync barrier that awaits all <code>PENDING_LEARNING_TASKS</code> before retrieving (<code class="fileref">agent.py:1522</code>). So a "skip learning" request can still <strong>block</strong> on prior turns' learning &mdash; it is the benchmark-determinism mechanism, not a no-op. See <a href="data-flow.html#gotchas">Request Lifecycle</a>.</p>
+</div>
+
+<div class="callout callout--gotcha">
+<p class="callout__title">Learning correctness rides on a global mutable set</p>
+<p><code>PENDING_LEARNING_TASKS</code> is a module-global set mutated by <code>create_task</code> / <code>add_done_callback</code> in generation and awaited in retrieval and before any wipe. A missed add or an unawaited task would let retrieval (or a wipe) run before writes land. See <a href="architecture.html#deep">Architecture</a> and <a href="memory-system.html#deep">Memory System</a>. <code class="fileref">agent.py:100</code></p>
+</div>
+
+<div class="callout callout--warning">
+<p class="callout__title"><code>created_at</code> can be backdated from the action payload</p>
+<p><code>_action_entry_time</code> pulls <code>created_at</code> from the incoming action (<code>created_at</code>/<code>entry_time</code>/<code>timestamp</code>/<code>stored_at</code>) before falling back to <code>now()</code>. So an episodic event's STORED_AT may reflect the event's real date, not when it was learned &mdash; a newly-learned old event can sort below a recent one. See <a href="memory-system.html#gotchas">Memory System</a> and <a href="temporal-reasoning.html#deep">Temporal Reasoning</a>. <code class="fileref">agent.py:1041</code></p>
+</div>
+
+<div class="callout callout--surprise">
+<p class="callout__title">Numbers in subordinate clauses are easy to misattribute</p>
+<p>The learning prompt warns that a value in a subordinate/relative clause belongs to that clause's grammatical subject, not the user or nearest person &mdash; the single line preventing "a concert which raised over $5,000" from being learned as the <em>user</em> raising $5,000. Dangling numbers ("the 3-hour", "the 400-page") must be resolved to their noun. See <a href="quantitative-reasoning.html#gotchas">Quantitative Reasoning</a>. <code class="fileref">agent.py:2908</code></p>
+</div>
+
+<div class="callout callout--gotcha">
+<p class="callout__title">Skill registry keys by frontmatter name, but tools by folder name</p>
+<p><code>discover_skills</code> keys <code>_SKILLS</code> by <code>meta["name"]</code> yet derives the tools attribute from <code>entry.name.upper()</code> (the folder). For all four bundled skills these match, so it works &mdash; but a folder <code>pdf</code> with frontmatter name <code>pdf_generator</code> would register under <code>pdf_generator</code> while looking for <code>PDF_TOOLS</code>, silently yielding no tools. Keep folder == frontmatter name == <code>&lt;NAME&gt;_TOOLS</code> prefix. See <a href="tool-system.html#gotchas">Tool System</a>. <code class="fileref">tools/__init__.py:52</code></p>
+</div>
+</section>
+
+<section id="docs-vs-code">
+<h2 id="docs-vs-code-h">Docs vs. Code &mdash; Where Prose Lies</h2>
+<p>Places where the README, a docstring, or a comment describes behavior the code does not implement. The table summarizes; callouts add the dangerous ones.</p>
+
+<div class="table-wrap">
+<table>
+<thead><tr><th>Claim (docs)</th><th>Reality (code)</th><th>Source page</th></tr></thead>
+<tbody>
+<tr><td>"update_memories" node in the request path</td><td>Node + edges commented out; learning is a background task</td><td><a href="architecture.html#gotchas">Architecture</a></td></tr>
+<tr><td>README lists budgets, timelines, chord rows, chess notation as extracted</td><td>Only 5 extractors run (table rows, blocks, named list items, factual numbered items, ordered sequences)</td><td><a href="structured-artifacts.html#gotchas">Structured Artifacts</a></td></tr>
+<tr><td>Learning has an "importance threshold"</td><td>No numeric gate; importance is prompt-only. The only numeric gate is the 0.95 dedup skip</td><td><a href="learning-pipeline.html#gotchas">Learning Pipeline</a></td></tr>
+<tr><td>Benchmark runner "Wiping Supabase clean..."</td><td><code>wipe_all_memories()</code> rmtrees local FAISS folders + rules; no Supabase write path</td><td><a href="benchmarks.html#gotchas">Benchmarks</a></td></tr>
+<tr><td><code>select_skills</code> returns "a list ... or None"</td><td>Always returns a list (possibly empty); callers check <code>if not chosen</code></td><td><a href="tool-system.html#gotchas">Tool System</a></td></tr>
+<tr><td>Per-user tool auth via <code>get_service(user_id)</code></td><td>That call is commented out; live code uses one shared <code>token.json</code></td><td><a href="tool-system.html#gotchas">Tool System</a></td></tr>
+<tr><td>Docker / multi-user serving</td><td>No Dockerfile in repo; one container = one <code>USER_ID</code>; deferred in README Status</td><td><a href="api-deployment.html#gotchas">API &amp; Deployment</a></td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="callout callout--gotcha">
+<p class="callout__title">README says "Supabase"; the eval code wipes local FAISS</p>
+<p>The serial runner prints <em>"Wiping Supabase clean..."</em> and even prompts <code>input("Do you want to wipe the Supabase database clean...? (y/n)")</code> &mdash; but <code>wipe_all_memories()</code> actually <code>shutil.rmtree</code>s <code>local_memory/&lt;AGENT_ID&gt;/{semantic,episodic}_memory</code> plus procedural rules. There is no Supabase write path in the eval flow. Trust the code: storage is local FAISS + JSON. See <a href="benchmarks.html#gotchas">Benchmarks</a>. <code class="fileref">run_dataset_evals.py:399</code></p>
+</div>
+
+<div class="callout callout--surprise">
+<p class="callout__title">The serial runner blocks on interactive <code>input()</code> per question</p>
+<p>Because of that confirmation prompt, <code>run_dataset_evals.py</code> cannot run unattended &mdash; the parallel worker (<code>run_worker_dataset</code>) is the truly automatable path, wiping silently with <code>await wipe_all_memories()</code>. See <a href="benchmarks.html#gotchas">Benchmarks</a>. <code class="fileref">run_dataset_evals.py:398</code></p>
+</div>
+
+<div class="callout callout--gotcha">
+<p class="callout__title">"QUANTITATIVE FIDELITY" lives in the <em>learning</em> prompt, not generation</p>
+<p>There is no QUANTITATIVE header in <code>system_instruction</code>. Answer-time numeric logic is the ledger rule (<code class="fileref">agent.py:2140</code>) and conflict table; storage-time fidelity is rule #8 (<code class="fileref">agent.py:2905</code>) inside <code>learn_vector_memory</code>. Treat them as two separate rules, not one block. See <a href="quantitative-reasoning.html#gotchas">Quantitative Reasoning</a> and <a href="prompts.html#gotchas">Prompt Catalog</a>.</p>
+</div>
+
+<div class="callout callout--warning">
+<p class="callout__title"><code>chat_history</code> is always empty over HTTP</p>
+<p><code>POST /api/chat</code> hardcodes <code>chat_history=[]</code> (<code class="fileref">main.py:61</code>). Multi-turn continuity over the HTTP API comes <em>only</em> from durable retrieved memory, never from in-session conversation state &mdash; even though the gateway and terminal loop support history. See <a href="api-deployment.html#gotchas">API &amp; Deployment</a> and <a href="data-flow.html#gotchas">Request Lifecycle</a>.</p>
+</div>
+
+<div class="callout callout--note">
+<p class="callout__title">Despite ~3,500 lines of growth, the LangGraph barely changed</p>
+<p>v2, v3, and <code>agent.py</code> all compile the same 3-node linear graph; the generation prompt alone ballooned from ~73 lines (v1) to ~713. "Evolution" is almost entirely inside node bodies and prompt strings, not graph topology. See <a href="evolution.html#concepts">Agent Evolution</a>. <code class="fileref">agent.py:3515</code></p>
+</div>
+
+<div class="callout callout--insight">
+<p class="callout__title">98.20% local accuracy &mdash; and the judge fails closed</p>
+<p>The checked-in report shows 491/500 (98.20%). The gpt-5 <code>binary_judge</code> returns <strong>NO</strong> on any ambiguous output, and contradiction overrides partial matches, so a fluent-but-fact-wrong answer scores NO &mdash; deliberately conservative grading. See <a href="benchmarks.html#deep">Benchmarks</a>. <code class="fileref">README.md:572</code></p>
+</div>
+</section>
+
+<section id="related">
+<h2 id="related-h">Related</h2>
+<p>Every callout above is owned by one of these pages. Start there for the full implementation and deep dives.</p>
+
+<div class="relbox">
+<div>
+<h4>Synthesizes</h4>
+<ul>
+<li><a href="architecture.html#gotchas">Architecture</a> &mdash; dead nodes, the global task set</li>
+<li><a href="data-flow.html#gotchas">Request Lifecycle</a> &mdash; serial hops, skip_learning</li>
+<li><a href="vector-store.html#gotchas">Vector Store</a> &mdash; ordinal invariant, thresholds, retries</li>
+<li><a href="memory-system.html#gotchas">Memory System</a> &mdash; the line contract, backdating</li>
+<li><a href="learning-pipeline.html#gotchas">Learning Pipeline</a> &mdash; never-drop retry, importance myth</li>
+</ul>
+</div>
+<div>
+<h4>Also draws from</h4>
+<ul>
+<li><a href="retrieval-pipeline.html#gotchas">Retrieval Pipeline</a> &mdash; threshold callers</li>
+<li><a href="generation.html#gotchas">Generation &amp; ReAct</a> &mdash; Gemini ghosts, debug prints</li>
+<li><a href="self-correcting-retrieval.html#gotchas">Self-Correcting Retrieval</a> &mdash; single-shot fallback</li>
+<li><a href="structured-artifacts.html#gotchas">Structured Artifacts</a> &mdash; dead extractors</li>
+<li><a href="quantitative-reasoning.html#gotchas">Quantitative Reasoning</a> &mdash; clause attribution</li>
+<li><a href="temporal-reasoning.html#gotchas">Temporal Reasoning</a> &mdash; storage vs. event time</li>
+</ul>
+</div>
+<div>
+<h4>See also</h4>
+<ul>
+<li><a href="tool-system.html#gotchas">Tool System &amp; Skills</a> &mdash; registry &amp; auth stubs</li>
+<li><a href="prompts.html#gotchas">Prompt Catalog</a> &mdash; twin prompts</li>
+<li><a href="benchmarks.html#gotchas">Benchmarks &amp; Eval</a> &mdash; cost, Supabase myth</li>
+<li><a href="api-deployment.html#gotchas">API &amp; Deployment</a> &mdash; gateway, env guards</li>
+<li><a href="evolution.html#gotchas">Agent Evolution</a> &mdash; faiss ghosts, fixed graph</li>
+<li><a href="glossary.html#overview">Glossary &amp; Concepts</a> &mdash; every term indexed</li>
+</ul>
+</div>
+</div>
+
+<div class="pill-links">
+<a href="index.html#overview">Home</a>
+<a href="architecture.html#overview">Architecture</a>
+<a href="data-flow.html#overview">Request Lifecycle</a>
+<a href="memory-system.html#overview">Memory System</a>
+<a href="vector-store.html#overview">Vector Store</a>
+<a href="retrieval-pipeline.html#overview">Retrieval Pipeline</a>
+<a href="learning-pipeline.html#overview">Learning Pipeline</a>
+<a href="generation.html#overview">Generation</a>
+<a href="self-correcting-retrieval.html#overview">Self-Correcting Retrieval</a>
+<a href="structured-artifacts.html#overview">Structured Artifacts</a>
+<a href="temporal-reasoning.html#overview">Temporal Reasoning</a>
+<a href="quantitative-reasoning.html#overview">Quantitative Reasoning</a>
+<a href="tool-system.html#overview">Tool System</a>
+<a href="prompts.html#overview">Prompt Catalog</a>
+<a href="benchmarks.html#overview">Benchmarks</a>
+<a href="api-deployment.html#overview">API &amp; Deployment</a>
+<a href="evolution.html#overview">Agent Evolution</a>
+<a href="glossary.html#overview">Glossary</a>
+</div>
+</section>
+    </main>
+    <nav id="toc"></nav>
+  </div></div>
+  <footer class="page-footer"></footer>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

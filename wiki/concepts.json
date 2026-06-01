@@ -1,0 +1,3255 @@
+{
+ "name": "Quarq Agent codebase concept graph",
+ "pages": [
+  {
+   "id": "index",
+   "title": "Home",
+   "group": "Overview",
+   "blurb": "Project overview, knowledge graph, and quick links."
+  },
+  {
+   "id": "architecture",
+   "title": "Architecture",
+   "group": "Core",
+   "blurb": "The LangGraph StateGraph: nodes, state, and control flow."
+  },
+  {
+   "id": "data-flow",
+   "title": "Request Lifecycle",
+   "group": "Core",
+   "blurb": "End-to-end trace of one prompt from input to learned memory."
+  },
+  {
+   "id": "memory-system",
+   "title": "Memory System",
+   "group": "Memory & Retrieval",
+   "blurb": "Semantic, episodic, and procedural memory layers."
+  },
+  {
+   "id": "vector-store",
+   "title": "Vector Store (FAISS)",
+   "group": "Memory & Retrieval",
+   "blurb": "VectorMemoryManager: FAISS index, embeddings, dedup, persistence."
+  },
+  {
+   "id": "retrieval-pipeline",
+   "title": "Retrieval Pipeline",
+   "group": "Memory & Retrieval",
+   "blurb": "HyDE planning, hybrid vector+keyword search, recall modes."
+  },
+  {
+   "id": "structured-artifacts",
+   "title": "Structured Artifacts",
+   "group": "Memory & Retrieval",
+   "blurb": "Deterministic extractors for tables, lists, blocks, numbers."
+  },
+  {
+   "id": "learning-pipeline",
+   "title": "Learning Pipeline",
+   "group": "Memory & Retrieval",
+   "blurb": "Background ADD/UPDATE/DELETE memory consolidation."
+  },
+  {
+   "id": "generation",
+   "title": "Generation & ReAct",
+   "group": "Reasoning",
+   "blurb": "Grounded answer synthesis and the tool-calling loop."
+  },
+  {
+   "id": "temporal-reasoning",
+   "title": "Temporal Reasoning",
+   "group": "Reasoning",
+   "blurb": "The Temporal Truth Protocol: storage vs. event time."
+  },
+  {
+   "id": "quantitative-reasoning",
+   "title": "Quantitative Reasoning",
+   "group": "Reasoning",
+   "blurb": "Numeric attribution, scope checks, exact aggregation."
+  },
+  {
+   "id": "self-correcting-retrieval",
+   "title": "Self-Correcting Retrieval",
+   "group": "Reasoning",
+   "blurb": "REQUIRED_DATA fallback: search again instead of guessing."
+  },
+  {
+   "id": "tool-system",
+   "title": "Tool System & Skills",
+   "group": "Capabilities",
+   "blurb": "Progressive skill router and the four bundled skills."
+  },
+  {
+   "id": "prompts",
+   "title": "Prompt Catalog",
+   "group": "Capabilities",
+   "blurb": "The major system prompts that drive each model call."
+  },
+  {
+   "id": "benchmarks",
+   "title": "Benchmarks & Eval",
+   "group": "Operations",
+   "blurb": "LongMemEval runners, parallel sharding, cost planning."
+  },
+  {
+   "id": "api-deployment",
+   "title": "API & Deployment",
+   "group": "Operations",
+   "blurb": "Connector gateway, FastAPI worker, config, and CI."
+  },
+  {
+   "id": "evolution",
+   "title": "Agent Evolution",
+   "group": "Meta",
+   "blurb": "How v1 -> v2 -> v3 -> current reshaped the architecture."
+  },
+  {
+   "id": "surprises",
+   "title": "Surprises & Gotchas",
+   "group": "Meta",
+   "blurb": "Clever patterns, sharp edges, and non-obvious decisions."
+  },
+  {
+   "id": "glossary",
+   "title": "Glossary & Concepts",
+   "group": "Meta",
+   "blurb": "Searchable index of every concept in the codebase."
+  }
+ ],
+ "concepts": [
+  {
+   "term": "<FOLDER>_TOOLS convention",
+   "definition": "Each skill package's __init__.py must export a list named after the uppercased folder name (EMAIL_TOOLS, CALENDAR_TOOLS, PDF_GENERATOR_TOOLS, AGENT_IDENTITY_MANAGER_TOOLS). discover_skills reads this attribute by name; missing it defaults to an empty tool list.",
+   "page": "tool-system",
+   "anchor": "concepts"
+  },
+  {
+   "term": "<thinking> evidence table",
+   "definition": "A mandatory 8-step CoT block prepended before the JSON in final_user_prompt: target_nouns, an ACCEPT/REJECT evidence table (hard cap 25 rows), timeline, anchor, calculation/ledger, final check, conclusion.",
+   "page": "prompts",
+   "anchor": "concepts"
+  },
+  {
+   "term": "[STORED_AT][ID] memory line",
+   "definition": "Every retrieved memory/rule is formatted as '[STORED_AT: <ts>] [ID: <uuid>] <content>' (_format_memory agent.py:1035). IDs drive deduplication during retrieval; format_memory_context_for_prompt (agent.py:1428) strips STORED_AT (and ID unless keep_ids) and relabels lines as 'Memory N - newest/oldest' for the generation prompt.",
+   "page": "data-flow",
+   "anchor": "concepts"
+  },
+  {
+   "term": "ADD batching by entry_time",
+   "definition": "execute_actions buffers consecutive ADD actions and flushes them as one batch when entry_time changes, batch_size (default 32) is hit, or a non-ADD action arrives (agent.py:1200-1222).",
+   "page": "vector-store",
+   "anchor": "concepts"
+  },
+  {
+   "term": "ADD/UPDATE/DELETE protocol",
+   "definition": "The uniform action grammar every editor emits as {\"actions\":[...]}. ADD inserts new info, UPDATE merges details into an existing record by id (preserving old entities), DELETE removes a revoked/superseded record by id. Empty turns return {\"actions\":[]}.",
+   "page": "learning-pipeline",
+   "anchor": "concepts"
+  },
+  {
+   "term": "AGENT_ID namespacing",
+   "definition": "AGENT_ID (env, default \"local_agent\") is sanitized via regex to LOCAL_AGENT_ID and forms LOCAL_AGENT_MEMORY_DIR. All three layers nest under it, giving per-agent isolation (used heavily for parallel benchmark workers).",
+   "page": "memory-system",
+   "anchor": "concepts"
+  },
+  {
+   "term": "AgentState",
+   "definition": "A TypedDict (agent.py:1497-1511) carrying user_prompt, chat_history, the three memory contexts (semantic/episodic/procedural), hyde_queries, selected_skills, skill_markdown, final_response, skip_learning, user_id, channel_type, metrics, and current_date between nodes.",
+   "page": "architecture",
+   "anchor": "concepts"
+  },
+  {
+   "term": "AgentState",
+   "definition": "The TypedDict (agent.py:1497) threaded through every graph node; holds user_prompt, chat_history, the three memory contexts (semantic/episodic/procedural), hyde_queries, selected_skills, skill_markdown, final_response, skip_learning, user_id, channel_type, metrics, and current_date. Nodes return partial dicts that LangGraph merges into it.",
+   "page": "data-flow",
+   "anchor": "concepts"
+  },
+  {
+   "term": "AgentState",
+   "definition": "The TypedDict (agent.py:1497) that the gateway must fully populate as the LangGraph initial_state: user_prompt, chat_history, the three memory contexts, selected_skills/skill_markdown, final_response, skip_learning, user_id, channel_type, metrics, current_date.",
+   "page": "api-deployment",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Answer-style hints",
+   "definition": "Conditional guidance strings appended to the prompt: preference_answer_hint, knowledge_update_answer_hint, assistant_recall_answer_hint, and (benchmark-only) benchmark_span_aggregation_hint, steering tone/temporal interpretation per question type.",
+   "page": "generation",
+   "anchor": "concepts"
+  },
+  {
+   "term": "app.ainvoke",
+   "definition": "The compiled LangGraph entrypoint (agent.py:3527 app = workflow.compile()) invoked by agent_connector with the initial state; runs START -> retrieve_memories -> route_tools -> generate_response -> END and returns the final merged state.",
+   "page": "data-flow",
+   "anchor": "concepts"
+  },
+  {
+   "term": "artifact_context",
+   "definition": "A whitespace-normalized, 220-char-truncated slice of the source user prompt (agent.py:2748-2749) embedded in every unit string so each unit carries provenance of which request generated it.",
+   "page": "structured-artifacts",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Background learning",
+   "definition": "Instead of a graph node, generate_response_node spawns bounded_learning via asyncio.create_task (agent.py:2651), gated by LEARNING_SEMAPHORE(4) and tracked in PENDING_LEARNING_TASKS for later benchmark sync.",
+   "page": "architecture",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Background learning (fire-and-forget)",
+   "definition": "generate_response_node creates an asyncio task wrapping background_memory_update (agent.py:2651), gated by LEARNING_SEMAPHORE (max 4 concurrent), tracked in PENDING_LEARNING_TASKS, and self-removed via add_done_callback. It runs AFTER the node returns, so the user does not wait for memory writes.",
+   "page": "data-flow",
+   "anchor": "concepts"
+  },
+  {
+   "term": "background learning + benchmark sync",
+   "definition": "After each non-skip_learning turn the generation node fires a fire-and-forget asyncio task (bounded by LEARNING_SEMAPHORE=4) tracked in PENDING_LEARNING_TASKS. Before the final (skip_learning=True) question, retrieve_memories_node awaits all pending tasks so every chunk is persisted before retrieval.",
+   "page": "benchmarks",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Background memory consolidation",
+   "definition": "learn_vector_memory acts as a 'Cognitive Memory Editor' issuing ADD/UPDATE/DELETE commands rather than blind appends (v1 simply appended timestamped lines to index_01.txt). Guarded by LEARNING_SEMAPHORE and tracked in PENDING_LEARNING_TASKS for benchmark sync.",
+   "page": "evolution",
+   "anchor": "concepts"
+  },
+  {
+   "term": "background_memory_update",
+   "definition": "Async orchestrator (agent.py:3445) that asyncio.gather's all four learners in parallel for one turn, passing each memory type its own context plus cross-type related_context, and prints aggregate token/time metrics.",
+   "page": "learning-pipeline",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Benchmark current date",
+   "definition": "The simulated 'now' for an eval question, passed into AgentState.current_date (agent.py:1511) from question_date/chunk_date in the eval runner (run_dataset_evals.py:322,430) and surfaced as CURRENT SYSTEM DATE/TIME.",
+   "page": "temporal-reasoning",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Benchmark sync barrier",
+   "definition": "When skip_learning is True and PENDING_LEARNING_TASKS is non-empty, retrieve_memories_node awaits all in-flight background learning tasks before retrieving (agent.py:1522), guaranteeing the DB reflects prior turns before a benchmark question is answered.",
+   "page": "data-flow",
+   "anchor": "concepts"
+  },
+  {
+   "term": "benchmark synchronization",
+   "definition": "In retrieve_memories_node (agent.py:1522), when skip_learning is True (a final benchmark question), the node awaits all PENDING_LEARNING_TASKS before retrieving, guaranteeing prior chunk learning is durably saved.",
+   "page": "learning-pipeline",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Binary judge prompt",
+   "definition": "run_dataset_evals.py:177 prompt run by judge_llm (gpt-5, reasoning_effort=\"medium\") that grades agent vs expected answer and must respond with exactly one token: YES or NO.",
+   "page": "prompts",
+   "anchor": "concepts"
+  },
+  {
+   "term": "binary_judge",
+   "definition": "An async LLM grader (gpt-5, temperature=0, reasoning_effort='medium') that returns exactly 'YES' or 'NO' under 12 rules prioritizing exact recall of the memory fact, honoring abstention/contradiction/numeric rules; non-conforming output is regex-salvaged, defaulting to 'NO'.",
+   "page": "benchmarks",
+   "anchor": "concepts"
+  },
+  {
+   "term": "bounded_learning / fire-and-forget",
+   "definition": "Inner wrapper (agent.py:2639) in generate_response_node that acquires LEARNING_SEMAPHORE then calls background_memory_update; launched via asyncio.create_task so the user gets the response instantly while learning runs detached.",
+   "page": "learning-pipeline",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Canonical formatted line",
+   "definition": "_format_memory renders a record as \"[STORED_AT: {created_at}] [ID: {id}] {content}\". This single string is the contract that search/keyword_search emit and that recency sorting + prompt formatting parse.",
+   "page": "memory-system",
+   "anchor": "concepts"
+  },
+  {
+   "term": "channel_type",
+   "definition": "A string tag ('web','telegram','terminal','benchmark') carried in AgentState. channel_type=='benchmark' disables tool routing entirely (agent.py:1907); it is distinct from skip_learning, which gates background learning and the pre-question sync wait.",
+   "page": "api-deployment",
+   "anchor": "concepts"
+  },
+  {
+   "term": "checkpoint + resume",
+   "definition": "eval_checkpoint.json stores {question_id, last_chunk_index} after each fed chunk; completed question_ids are read back from the result JSON(s). On restart, a question already in results is skipped, and an interrupted question resumes feeding from last_chunk_index+1.",
+   "page": "benchmarks",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Conflict table",
+   "definition": "When memories give different values for the same attribute, the generation node builds a conflict table, compares dates and memory types, decides whether the newer supersedes the older, and only emits REQUIRED_DATA when unresolvable (agent.py:2164-2165).",
+   "page": "quantitative-reasoning",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Cosine-via-normalization",
+   "definition": "Vectors are L2-normalized with faiss.normalize_L2 before add and before query (agent.py:999-1002, 1018), so the inner product an IndexFlatIP returns equals cosine similarity in [-1, 1].",
+   "page": "vector-store",
+   "anchor": "concepts"
+  },
+  {
+   "term": "CRITICAL OVERRIDE / FALLBACK mode",
+   "definition": "The override_command prepended to the pass-2 user prompt that puts the model in FALLBACK mode, bans re-using REQUIRED_DATA, enforces strict entity isolation, and mandates an \"information is not enough\" answer if the exact target is still missing (agent.py:2459-2467).",
+   "page": "self-correcting-retrieval",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Cross-contamination",
+   "definition": "When retrieved context holds multiple distinct entities of the same type (e.g., a Mumbai trip and a Tokyo trip) and the model must NOT mix their facts/prices/timelines; this is an explicit REQUIRED_DATA trigger (agent.py:2023).",
+   "page": "self-correcting-retrieval",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Cross-Session Temporal Ledger",
+   "definition": "A learning directive (agent.py:2853) to preserve standalone event-level memories for any dated start/finish/visit/attempt so they can later be counted, ordered, compared, or used in duration reasoning; both endpoints of a duration are kept even across chunks.",
+   "page": "temporal-reasoning",
+   "anchor": "concepts"
+  },
+  {
+   "term": "deterministic sample",
+   "definition": "run_dataset_evals_sample.py uses random.Random(SAMPLE_SEED) to sample SAMPLE_SIZE questions from the first SAMPLE_SOURCE_LIMIT, writes a reproducible manifest, runs through the parallel evaluator, and prints a YES/NO regression summary.",
+   "page": "benchmarks",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Disciplined chain-of-thought (<thinking>)",
+   "definition": "An 8-step verification scaffold (agent.py:2180) requiring Target/target_nouns, a <=25-row Evidence table (ACCEPT/REJECT, memory type, temporal role), accepted targets, timeline analysis, anchor selection, calculation, final check, and conclusion. Stripped from the final answer before display.",
+   "page": "generation",
+   "anchor": "concepts"
+  },
+  {
+   "term": "discover_skills()",
+   "definition": "tools/__init__.py function that scans tools/ subdirectories (skipping names starting with '_'), parses skill.md frontmatter with a minimal regex parser, importlib-imports the package, and reads getattr(module, '<FOLDER>_TOOLS'). Returns {name: {description, triggers, skill_md_path, tools}}.",
+   "page": "tool-system",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Dual-store persistence",
+   "definition": "State lives in two files per memory type: memories.json (full records incl. raw embedding) and index.faiss (agent.py:970-971). _save_memories writes both atomically together (agent.py:992-997).",
+   "page": "vector-store",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Dynamic recall depth",
+   "definition": "agent.py's HyDE planner emits a search_mode of 'standard' or 'deep'; deep lowers the FAISS similarity threshold from 0.38 to 0.28 (agent.py:1744) to widen recall for hard multi-hop queries.",
+   "page": "evolution",
+   "anchor": "concepts"
+  },
+  {
+   "term": "dynamic threshold",
+   "definition": "Mode maps to a FAISS inner-product score floor: deep=0.28, standard=0.38; lower floor admits weaker matches for recall (agent.py:1744).",
+   "page": "retrieval-pipeline",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Entity hijacking / eager matching ban",
+   "definition": "The protocol rule forbidding the model from applying numbers/dates/facts attached to a generic or different-named entity to the specific requested target, even when contextual clues suggest a match (agent.py:2019, 2462).",
+   "page": "self-correcting-retrieval",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Environment-driven config",
+   "definition": "All identity, storage, persona, and credentials come from env vars loaded with python-dotenv. agent.py raises at import if OPENAI_API_KEY/AGENT_ID are missing; main.py raises RuntimeError at startup if USER_ID is unset.",
+   "page": "api-deployment",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Episodic memory",
+   "definition": "Time-stamped events and interaction history (what happened, when, who, what was decided). Stored as vectors in local_memory/<AGENT_ID>/episodic_memory/ via episodic_db; also the sink for structured-artifact extraction.",
+   "page": "memory-system",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Exact unqualified value",
+   "definition": "A bare number with no hedging qualifier (e.g. '$300', '5-hour'). The top of the precision hierarchy and the only value class summed for exact totals (agent.py:2921).",
+   "page": "quantitative-reasoning",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Exact-duplicate blocking",
+   "definition": "In batch ADD, content is whitespace-collapsed and lowercased (re.sub(r'\\s+',' ').strip().lower()) and checked against a set of existing+seen contents before any embedding API call (agent.py:1116-1133).",
+   "page": "vector-store",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Exact-duplicate blocking",
+   "definition": "In _execute_add_batch_locked (agent.py:1117-1132), ADD contents are whitespace-collapsed and lowercased; any content already present in self.memories or earlier in the same batch is skipped before embedding.",
+   "page": "structured-artifacts",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Exact-vs-qualified wording ignore (dedup)",
+   "definition": "When deciding whether two memories are the same real-world event, the learner ignores 'wording differences, memory type labels, and exact-vs-qualified numeric wording' (agent.py:2885) — numeric phrasing differences do not block duplicate detection, but the most precise form is retained (agent.py:2888).",
+   "page": "quantitative-reasoning",
+   "anchor": "concepts"
+  },
+  {
+   "term": "execute_procedural_action",
+   "definition": "Applier (agent.py:3191) that mutates the local rules.json file (not a vector DB) inside asyncio.to_thread; ADD assigns a uuid, UPDATE/DELETE match by a 36-char UUID regex extracted from the id field.",
+   "page": "learning-pipeline",
+   "anchor": "concepts"
+  },
+  {
+   "term": "extract_structured_artifact_memories",
+   "definition": "The aggregator (agent.py:787) that fans out to 5 sub-extractors, dedupes, and truncates to MAX_STRUCTURED_ARTIFACT_MEMORIES (60). It is the single entry point used by the learning passes.",
+   "page": "structured-artifacts",
+   "anchor": "concepts"
+  },
+  {
+   "term": "extract_target_queries_from_thinking",
+   "definition": "Helper (agent.py:265) that harvests dynamic query terms from the model's <thinking> block by parsing target_nouns:{...} / target:... patterns, filtering a stopword set, and deduping. Its output is unioned into dynamic_queries only when REQUIRED_DATA fired (agent.py:2405-2411).",
+   "page": "self-correcting-retrieval",
+   "anchor": "concepts"
+  },
+  {
+   "term": "fallback_dedupe",
+   "definition": "An inline dedupe (agent.py:2426) that keys memory lines by their [ID: <uuid>] and merges fallback results WITH the original sem_ctx_to_save / epi_ctx_to_save so the regeneration sees both old and newly fetched memories (agent.py:2436-2437).",
+   "page": "self-correcting-retrieval",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Force-append fallback",
+   "definition": "After the learning LLM returns its JSON actions, any structured unit not already present as an action's content is appended as {\"action\":\"ADD\"} (agent.py:2985-2988, 3165-3168), guaranteeing units survive LLM omission.",
+   "page": "structured-artifacts",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Forced stop / text generation",
+   "definition": "If iteration reaches MAX_ITERATIONS (agent.py:2350), a SystemMessage orders the model to stop calling tools, and a tool-unbound gen_llm.ainvoke produces the final text — preventing infinite loops.",
+   "page": "generation",
+   "anchor": "concepts"
+  },
+  {
+   "term": "generate_response_node",
+   "definition": "Third node (agent.py:1954) that builds the grounded prompt, optionally runs a ReAct tool loop, performs REQUIRED_DATA self-correction retrieval, sets final_response, and spawns background learning.",
+   "page": "architecture",
+   "anchor": "concepts"
+  },
+  {
+   "term": "generate_response_node",
+   "definition": "Async LangGraph node (agent.py:1954) that builds the prompt, runs the LLM (optionally with tools), parses the JSON answer, optionally re-retrieves on REQUIRED_DATA, and fires background learning. Terminal node: route_tools -> generate_response -> END.",
+   "page": "generation",
+   "anchor": "concepts"
+  },
+  {
+   "term": "haystack chunking",
+   "definition": "chunk_history() flattens each session's messages into 'role: content' lines and emits a chunk every 8 messages (chunk_size=8), tagging each chunk with the session's date, session_id and session_idx. ~83.6 chunks/question, ~41,813 chunks across the dataset.",
+   "page": "benchmarks",
+   "anchor": "concepts"
+  },
+  {
+   "term": "How-long-ago query guard",
+   "definition": "A HyDE override (agent.py:1595) that forbids inventing/calculating the target event date inside the search query; the agent searches for the named event and uses current date only as the post-retrieval calculation anchor.",
+   "page": "temporal-reasoning",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Hybrid retrieval",
+   "definition": "agent.py adds keyword_search (agent.py:1251) running concurrently with vector search, so exact nouns/numbers are matched even when embeddings drift — a capability absent in v1-v3.",
+   "page": "evolution",
+   "anchor": "concepts"
+  },
+  {
+   "term": "HyDE query expansion",
+   "definition": "Hypothetical-Document-Embeddings-style planning: instead of embedding the raw prompt, an LLM rewrites it into EXACTLY FOUR distinct retrieval probes (baseline, entity, action, literal noun-net). Added in agent_v3.py:589; not present in v1/v2.",
+   "page": "evolution",
+   "anchor": "concepts"
+  },
+  {
+   "term": "HyDE query generation",
+   "definition": "In retrieve_memories_node, gpt-4o-mini (retrieval_llm) turns the prompt + last-5-turn history into a JSON of 4 vector_queries, keywords, and a search_mode (standard|deep) that sets the similarity threshold (0.38 standard / 0.28 deep, agent.py:1744).",
+   "page": "data-flow",
+   "anchor": "concepts"
+  },
+  {
+   "term": "HyDE retrieval-plan prompt",
+   "definition": "agent.py:1547 prompt run by retrieval_llm (gpt-4o-mini) that rewrites the user prompt into a JSON of 4 vector_queries + a keywords string + a search_mode (\"standard\"|\"deep\"), used to fan out hybrid vector+keyword search.",
+   "page": "prompts",
+   "anchor": "concepts"
+  },
+  {
+   "term": "HyDE search plan",
+   "definition": "Hypothetical Document Embeddings style optimization: instead of embedding the raw prompt, retrieval_llm rewrites it into a JSON plan of search-optimized hypothetical statements/keywords that better match how memories are stored (agent.py:1547-1666).",
+   "page": "retrieval-pipeline",
+   "anchor": "concepts"
+  },
+  {
+   "term": "hyde_queries",
+   "definition": "Exactly 3 short (2-3 word) keyword queries the model emits alongside REQUIRED_DATA, naming the precise missing entity/variable. The runtime uses them verbatim as fallback search queries (agent.py:2028, 2420-2421).",
+   "page": "self-correcting-retrieval",
+   "anchor": "concepts"
+  },
+  {
+   "term": "ID dedup",
+   "definition": "Across all query result blocks, each line's 36-char UUID (regex \\[ID: ...\\]) keys a dict so the same memory retrieved by multiple queries appears once (agent.py:1764-1775).",
+   "page": "retrieval-pipeline",
+   "anchor": "concepts"
+  },
+  {
+   "term": "identity_instruction",
+   "definition": "Persona block (agent.py:1995) interpolating agent_name, personality, use_cases, optional custom_prompt, and CURRENT SYSTEM DATE/TIME, sourced from AGENT_CONFIG_CACHE (env-driven, lazily loaded).",
+   "page": "generation",
+   "anchor": "concepts"
+  },
+  {
+   "term": "IndexFlatIP",
+   "definition": "FAISS flat (brute-force) index using inner product as the metric (agent.py:1004-1005, _new_index). Combined with L2-normalized vectors it yields cosine similarity. 'Flat' means exact, exhaustive search with no approximation.",
+   "page": "vector-store",
+   "anchor": "concepts"
+  },
+  {
+   "term": "isolated AGENT_ID / FAISS folder",
+   "definition": "Each worker gets AGENT_ID '<BASE>_eval_worker_<id>'. agent.py derives LOCAL_AGENT_MEMORY_DIR = local_memory/<sanitized AGENT_ID>/, so workers never collide in their FAISS index/store files and can learn+evaluate concurrently.",
+   "page": "benchmarks",
+   "anchor": "concepts"
+  },
+  {
+   "term": "JSON answer contract",
+   "definition": "The model must end output with a JSON object {\"agent_response\", \"flags\", \"hyde_queries\"}. agent_response is the user-facing answer; flags may contain \"REQUIRED_DATA\"; hyde_queries are 3 keyword probes for fallback retrieval.",
+   "page": "generation",
+   "anchor": "concepts"
+  },
+  {
+   "term": "keywords element",
+   "definition": "A separate comma-separated string of 2-4 highly specific proper nouns/rare keywords (Element 5) parsed into a list, used for exact substring keyword_search rather than vector similarity (agent.py:1560, 1703-1706).",
+   "page": "retrieval-pipeline",
+   "anchor": "concepts"
+  },
+  {
+   "term": "learn_broad_episodic_memory",
+   "definition": "Complementary Episodic editor (agent.py:3026) that stores up to 6 broader high-fidelity 'recall capsules' (exact numbers, names, ordered sequences, replacement transitions) so future questions can recover answer-bearing context that atomic extraction would compress away. Always writes to episodic_db.",
+   "page": "learning-pipeline",
+   "anchor": "concepts"
+  },
+  {
+   "term": "learn_procedural_memory",
+   "definition": "Editor (agent.py:3244) that extracts only behavioral/formatting rules and personas (not facts or task details), emitting ADD/UPDATE/DELETE actions with rule/target_entity/tags/reasoning fields, applied by execute_procedural_action.",
+   "page": "learning-pipeline",
+   "anchor": "concepts"
+  },
+  {
+   "term": "learn_vector_memory",
+   "definition": "Async editor (agent.py:2668) run twice per turn — once as memory_type='Semantic', once as 'Episodic'. Builds a large type-specific prompt, calls learn_llm, parses an actions JSON, injects deterministic structured-artifact memories (Episodic only), and applies them to the matching vector DB via db.execute_actions.",
+   "page": "learning-pipeline",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Learning editors",
+   "definition": "Four background gpt-4.1 prompts that emit {actions:[ADD/UPDATE/DELETE]} JSON: learn_vector_memory (Semantic & Episodic, agent.py:2776), learn_broad_episodic_memory (recall capsules, agent.py:3078), learn_procedural_memory (behavioral rules, agent.py:3261).",
+   "page": "prompts",
+   "anchor": "concepts"
+  },
+  {
+   "term": "LEARNING_SEMAPHORE(4)",
+   "definition": "Global asyncio.Semaphore(4) (agent.py:99) capping concurrent background learning tasks at 4 to bound DB-save / LLM-call concurrency across overlapping turns.",
+   "page": "learning-pipeline",
+   "anchor": "concepts"
+  },
+  {
+   "term": "load_skill()",
+   "definition": "tool_manager.py function returning {'markdown': <full skill.md text>, 'tools': [<tool_fn>...]} for a chosen skill. The graph injects the markdown into the system prompt and binds the tools via llm.bind_tools().",
+   "page": "tool-system",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Local-first stack",
+   "definition": "langgraph (orchestration), langchain-openai (LLMs + embeddings), faiss-cpu (vector store), fastapi/uvicorn (serving). supabase 2.29.0 is still pinned but legacy — only used by older agent_v2/v3 variants and identity skills, not the core local path.",
+   "page": "api-deployment",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Locked mutation path",
+   "definition": "All writes (ADD/UPDATE/DELETE) acquire self.lock (asyncio.Lock) before touching self.memories or self.index, via _execute_mutation_action_locked / _execute_add_batch_locked invoked inside execute_actions' lock blocks (agent.py:1194, 1219).",
+   "page": "vector-store",
+   "anchor": "concepts"
+  },
+  {
+   "term": "LongMemEval-S",
+   "definition": "The 500-question long-term-memory benchmark Quarq targets. The cleaned dataset (longmemeval_s_cleaned.json) is auto-downloaded from HuggingFace (xiaowu0162/longmemeval-cleaned) on first run. Each item has haystack_sessions, haystack_dates, haystack_session_ids, a question, an answer, a question_date, and a question_type.",
+   "page": "benchmarks",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Lower-bound value",
+   "definition": "A qualified, non-exact number such as 'over $5,000', 'at least', 'about', 'over'. It is a lower bound, not an exact addend, and is excluded from exact-total summation unless a minimum/estimate/range was requested (README:319-321).",
+   "page": "quantitative-reasoning",
+   "anchor": "concepts"
+  },
+  {
+   "term": "MAX_ARTIFACT_LIST_ITEMS_PER_BLOCK",
+   "definition": "Per-contiguous-block cap of 10 (agent.py:360) applied independently in the list-item and factual-numbered-item extractors; the counter resets on any non-item line.",
+   "page": "structured-artifacts",
+   "anchor": "concepts"
+  },
+  {
+   "term": "memory ingestion turn",
+   "definition": "A feed prompt prefixed with 'Review and remember this conversation history:'. is_memory_ingestion_prompt() (agent.py:248) detects it; the agent skips tool routing and the generation LLM, returns the fixed ack 'Yes, I have reviewed and remembered everything.', and learns from the unwrapped payload instead of answering.",
+   "page": "benchmarks",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Merely-nearby exclusion",
+   "definition": "Numbers that are only physically adjacent or topically related to an entity are not bound to it. 'Values in subordinate or relative clauses belong to the grammatical subject of that clause, not automatically to the user or nearest person' (agent.py:2908). Example: a concert that 'raised over $5,000' attaches the amount to the concert, not the user (README:316-319).",
+   "page": "quantitative-reasoning",
+   "anchor": "concepts"
+  },
+  {
+   "term": "metrics bucket",
+   "definition": "A dict carried in state and incrementally updated by each node: retrieve writes retrieval_in/out, generate writes generation_in/out; token counts come from get_token_metrics on each LLM response. Returned to the caller as the second tuple element.",
+   "page": "data-flow",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Named list anchor",
+   "definition": "_has_named_list_anchor (agent.py:552) heuristic that accepts a list item only if its title looks like a named entity (>=2 capitalized words, an acronym/number, or one capital not in a generic verb starter set), rejecting generic step labels like \"Preheat...\".",
+   "page": "structured-artifacts",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Narrative / event date",
+   "definition": "The date written inside memory content describing when the event actually occurred. Grounding rules instruct the model to 'Use narrative dates inside memory content as event/state dates' (agent.py:2136).",
+   "page": "temporal-reasoning",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Node-stable, prompt-heavy growth",
+   "definition": "The LangGraph stayed at 3 nodes (retrieve_memories -> route_tools -> generate_response) across v2/v3/agent.py; v1 had retrieve/generate/update with conditional routing. Almost all the line-count growth is inside node bodies and prompt strings.",
+   "page": "evolution",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Numeric binding (4-tuple)",
+   "definition": "Every number must be attached to actor/entity, measured action/property, event/item, and exactness qualifier. README lists: actor/entity, measured action/property, event/item, exactness (README:304-309); learning rule 8 says 'Preserve every number with its owner, measured action/property, event/item, and qualifier' (agent.py:2906).",
+   "page": "quantitative-reasoning",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Numeric ledger",
+   "definition": "For monetary/count/duration/total aggregation, the generation node must 'build a complete ledger of every ACCEPT row with its date, target, and numeric value before calculating' and sum/count every unique in-scope ACCEPT row, not just the most recent/salient one (agent.py:2140).",
+   "page": "quantitative-reasoning",
+   "anchor": "concepts"
+  },
+  {
+   "term": "NUMERIC PRECISION CONSOLIDATION",
+   "definition": "Learning rule 10: for the same real-world event/item prefer the most precise numeric form via the hierarchy exact unqualified > qualified ('about','over','at least') > range > vague quantity; never downgrade an existing exact value (agent.py:2919-2923).",
+   "page": "quantitative-reasoning",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Ordered sequence transition/excerpt",
+   "definition": "extract_ordered_sequence_memories (agent.py:701) emits adjacent-pair transitions (num n -> n+1), multi-item run excerpts, and exact single-line ordered statements, preserving step order LLMs often flatten.",
+   "page": "structured-artifacts",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Ordinal memory label",
+   "definition": "The '[Memory N - newest]' / '[Memory N - oldest]' labels added by format_memory_context_for_prompt (agent.py:1453-1457) after STORED_AT is stripped; usable as storage-recency hints only, never as historical event dates.",
+   "page": "temporal-reasoning",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Override/fallback prompt",
+   "definition": "agent.py:2458 CRITICAL OVERRIDE command + a near-duplicate grounding prompt (agent.py:2469) used after REQUIRED_DATA; it FORBIDS re-raising REQUIRED_DATA and enforces strict entity isolation against eager matching.",
+   "page": "prompts",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Partial qualifier / category mismatch disclosure",
+   "definition": "Narrow exceptions in the override allowing a transparent answer when an exact qualifier label is missing but a small unambiguous matched set exists, or a single date-matched acquisition event names a source person (agent.py:2463-2464).",
+   "page": "self-correcting-retrieval",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Partial-state merge",
+   "definition": "Each node returns a dict of only the keys it changed (e.g. retrieve_memories_node returns semantic_context/episodic_context/procedural_context/hyde_queries/metrics); LangGraph shallow-merges it into the running state.",
+   "page": "architecture",
+   "anchor": "concepts"
+  },
+  {
+   "term": "PENDING_LEARNING_TASKS",
+   "definition": "Global set (agent.py:100) tracking active background tasks; each task is add()'d on spawn and discard()'d via add_done_callback. Enables benchmark sync and pre-wipe draining.",
+   "page": "learning-pipeline",
+   "anchor": "concepts"
+  },
+  {
+   "term": "PENDING_LEARNING_TASKS",
+   "definition": "A module-level set (agent.py:100) tracking fire-and-forget background learning asyncio tasks, bounded by LEARNING_SEMAPHORE = asyncio.Semaphore(4). The wipe endpoint and benchmark sync both drain it via asyncio.gather before proceeding.",
+   "page": "api-deployment",
+   "anchor": "concepts"
+  },
+  {
+   "term": "persistent_network_retry",
+   "definition": "Decorator (agent.py:133) wrapping all four learners in an INFINITE while-True loop with exponential backoff (3s→60s cap) and no timeout by default — it never drops a learning task, retrying forever until success.",
+   "page": "learning-pipeline",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Procedural memory",
+   "definition": "Behavioral rules (tone, formatting, forbidden wording, project constraints). Stored as a flat JSON list in local_memory/<AGENT_ID>/procedural_memory/rules.json — NOT a vector store. Each rule has id/agent_id/rule/reasoning/target_entity/tags/created_at/updated_at.",
+   "page": "memory-system",
+   "anchor": "concepts"
+  },
+  {
+   "term": "procedural tag routing",
+   "definition": "A second gpt-4o-mini call (tag_prompt) classifies the prompt + retrieved context into rule tags, always including 'global'; matching rules are formatted with IDs and capped at 8 (agent.py:1805-1864).",
+   "page": "retrieval-pipeline",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Procedural tag-routing prompt",
+   "definition": "agent.py:1805 prompt (gpt-4o-mini) that, given the known rule tags, returns {reasoning, tags[]} selecting which behavioral rules to load; ALWAYS forced to include the \"global\" tag.",
+   "page": "prompts",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Progressive disclosure",
+   "definition": "The core design: the router LLM sees only one-liner skill descriptions (a compact catalog), while the generation LLM receives the full skill.md and bound tools for only the skills actually selected. Keeps the context window small as skills grow.",
+   "page": "tool-system",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Prompt formatting",
+   "definition": "format_memory_context_for_prompt strips [STORED_AT:] (and [ID:] unless keep_ids) and relabels lines per-section as \"Memory 1 - newest\", \"Memory N - oldest\", honoring [SEMANTIC]/[EPISODIC]/[PROCEDURAL] section headers.",
+   "page": "memory-system",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Query 4 (Literal Unit & Noun Net)",
+   "definition": "Retrieval decomposition query that captures 'ONLY the exact nouns, numbers, and quantitative units (e.g., hours, dollars, three)' verbatim from the prompt, with no 'User' prefix and no synonyms, to recall the literal numeric vocabulary (agent.py:1559, 1583).",
+   "page": "quantitative-reasoning",
+   "anchor": "concepts"
+  },
+  {
+   "term": "ReAct loop",
+   "definition": "When route_tools selected skills, generate_response binds tools to gpt-4.1 and loops up to MAX_ITERATIONS=5 (agent.py:2286), executing tool calls and appending ToolMessages until the LLM returns no tool calls; on hitting the cap it forces a final text generation with the plain gen_llm.",
+   "page": "data-flow",
+   "anchor": "concepts"
+  },
+  {
+   "term": "ReAct loop",
+   "definition": "The execution loop in generate_response_node (agent.py:2289). Up to MAX_ITERATIONS=5 passes: gen_llm.bind_tools invoke, execute returned tool_calls, append ToolMessages, repeat until no tool calls. On hitting the cap, a SystemMessage forces a final tool-free text response.",
+   "page": "tool-system",
+   "anchor": "concepts"
+  },
+  {
+   "term": "ReAct tool loop",
+   "definition": "When skills are selected, gen_llm is bound to tools and invoked in a while loop up to MAX_ITERATIONS=5 (agent.py:2289); each iteration executes returned tool_calls, appends ToolMessages, and re-invokes until the model returns no tool calls.",
+   "page": "generation",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Rebuild vs load",
+   "definition": "_load_or_rebuild_index reads index.faiss only if it exists AND its ntotal matches len(memories); otherwise it rebuilds from the embeddings stored in JSON (agent.py:1021-1033, _rebuild_index 1007-1019).",
+   "page": "vector-store",
+   "anchor": "concepts"
+  },
+  {
+   "term": "recency sort",
+   "definition": "sort_memories_by_recency parses [STORED_AT: ...] / bracketed timestamps and sorts lines newest-to-oldest, capping at max_lines=70 for memory blocks (agent.py:1401, 1781-1782).",
+   "page": "retrieval-pipeline",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Recency sorting",
+   "definition": "sort_memories_by_recency parses the [STORED_AT: ...] (or bare timestamp) out of each line, sorts newest-first, and caps to max_lines (15 default; 70 in the retrieval node) as token protection.",
+   "page": "memory-system",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Relative date",
+   "definition": "Phrases like 'yesterday', 'today', 'last weekend', 'next Friday' that are resolved to absolute dates against the current system time at learning and HyDE query time.",
+   "page": "temporal-reasoning",
+   "anchor": "concepts"
+  },
+  {
+   "term": "REQUIRED_DATA fallback",
+   "definition": "A self-correcting retrieval pass: if generate_response_node's first JSON output contains flag REQUIRED_DATA plus hyde_queries, the node runs a second targeted search at threshold 0.28 (agent.py:2420), merges new + old context, and re-invokes gpt-4.1 with a CRITICAL OVERRIDE that forbids triggering REQUIRED_DATA again.",
+   "page": "data-flow",
+   "anchor": "concepts"
+  },
+  {
+   "term": "REQUIRED_DATA flag",
+   "definition": "A string the model adds to the JSON \"flags\" array on pass 1 to signal that its retrieved context lacks the exact evidence to answer. It leaves agent_response empty and supplies hyde_queries. Detection is a literal \"REQUIRED_DATA\" in flags membership check at agent.py:2410/2416.",
+   "page": "self-correcting-retrieval",
+   "anchor": "concepts"
+  },
+  {
+   "term": "REQUIRED_DATA flag",
+   "definition": "A self-correction signal the generation model raises when retrieved context has gaps; it empties agent_response and supplies up to 3 short hyde_queries that trigger a second targeted retrieval + fallback regeneration.",
+   "page": "prompts",
+   "anchor": "concepts"
+  },
+  {
+   "term": "REQUIRED_DATA protocol",
+   "definition": "Skepticism contract (agent.py:2017) instructing the model to leave agent_response empty, add REQUIRED_DATA to flags, and emit exactly 3 keyword hyde_queries when context has gaps (missing variables, scope mismatch, ambiguous/cross-contaminated entities).",
+   "page": "generation",
+   "anchor": "concepts"
+  },
+  {
+   "term": "REQUIRED_DATA self-correction",
+   "definition": "An agent.py-only protocol where the generation LLM, on detecting context gaps (scope mismatch, ambiguous reference, missing entity), leaves agent_response empty, emits a REQUIRED_DATA flag plus 3 hyde_queries, triggering a second targeted FAISS search and a forced FALLBACK answer pass that is forbidden from re-flagging.",
+   "page": "evolution",
+   "anchor": "concepts"
+  },
+  {
+   "term": "retrieve broadly, reason narrowly",
+   "definition": "Design principle (README:664): cast a wide multi-query, multi-store net to gather candidate memories, then let the downstream generation/reasoning node filter precisely — enabling answers needing many memories, not just nearest neighbor.",
+   "page": "retrieval-pipeline",
+   "anchor": "concepts"
+  },
+  {
+   "term": "retrieve_memories_node",
+   "definition": "First node (agent.py:1517) that runs HyDE query planning with retrieval_llm, hybrid FAISS+keyword search over semantic/episodic stores, and procedural rule routing, populating the three context strings.",
+   "page": "architecture",
+   "anchor": "concepts"
+  },
+  {
+   "term": "round-robin sharding",
+   "definition": "split_round_robin(remaining, N) = [items[i::N] ...] interleaves the remaining questions across EVAL_WORKERS subprocesses, each launched via subprocess.Popen with its own EVAL_WORKER_ID, EVAL_SHARD_PATH and AGENT_ID env vars.",
+   "page": "benchmarks",
+   "anchor": "concepts"
+  },
+  {
+   "term": "route_after_generation",
+   "definition": "A conditional-edge function (agent.py:3510) returning END when skip_learning is true else 'update_memories' — but it is currently dead code: its conditional edge and the update_memories node are commented out.",
+   "page": "architecture",
+   "anchor": "concepts"
+  },
+  {
+   "term": "route_tools_node",
+   "definition": "Second node (agent.py:1902) that selects skills via tool_manager.select_skills and concatenates their markdown into skill_markdown; returns empty selections in benchmark mode or for memory-ingestion prompts.",
+   "page": "architecture",
+   "anchor": "concepts"
+  },
+  {
+   "term": "route_tools_node",
+   "definition": "LangGraph node (agent.py:1902) sitting between retrieve_memories and generate_response. Calls select_skills with user_prompt + last 4 history turns + compiled memory context, then concatenates each chosen skill's markdown into skill_markdown. Short-circuits to no-skill for benchmark and memory-ingestion turns.",
+   "page": "tool-system",
+   "anchor": "concepts"
+  },
+  {
+   "term": "search_mode",
+   "definition": "LLM-classified retrieval depth: 'deep' (wide net/high recall) for aggregations, timelines, broad categories, advisory; 'standard' (strict net/high precision) only for single-point-fact lookups (agent.py:1604-1614).",
+   "page": "retrieval-pipeline",
+   "anchor": "concepts"
+  },
+  {
+   "term": "search_mode / dynamic threshold",
+   "definition": "The HyDE output classifies recall depth; \"deep\" lowers the vector similarity threshold to 0.28 (high recall), \"standard\" keeps 0.38 (high precision). See agent.py:1744.",
+   "page": "prompts",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Secure context injection",
+   "definition": "Tools never see backend secrets via args. The loop passes a RunnableConfig {'configurable': {'user_id', 'channel_type'}} to fn.invoke(); each @tool reads user_id from config and returns an auth error if absent.",
+   "page": "tool-system",
+   "anchor": "concepts"
+  },
+  {
+   "term": "select_skills()",
+   "definition": "Async single-shot multi-router in tool_manager.py. Builds a catalog of '- name: description' one-liners, asks gpt-4o-mini (temp 0) which skills the user message needs, parses a comma-separated reply, and returns only names present in the registry (validated). Returns [] for chit-chat/conceptual asks.",
+   "page": "tool-system",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Semantic memory",
+   "definition": "Durable user facts (identity, preferences, relationships, possessions, statuses). Stored as vectors in local_memory/<AGENT_ID>/semantic_memory/ via the VectorMemoryManager(\"Semantic\") instance semantic_db.",
+   "page": "memory-system",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Single integration gateway",
+   "definition": "agent_connector.get_quarq_response is the ONLY entry point external callers may use. main.py, webhooks, and benchmark runners go through it; they never import from agent.py or multimodal.py directly (the one sanctioned exception is main.py importing wipe_all_memories_for_api).",
+   "page": "api-deployment",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Single-tenant worker",
+   "definition": "main.py serves exactly one user. Identity is injected once at container start via the USER_ID env var (read into AGENT_USER_ID); every /api/chat call reuses that fixed user_id. A Node dispatcher fans prompts out to the right container's POST /api/chat.",
+   "page": "api-deployment",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Skill",
+   "definition": "A folder under tools/ containing skill.md (YAML frontmatter: name, description, optional triggers) and a Python package exposing <FOLDER>_TOOLS — a list of LangChain @tool callables. Drop-in: no central registry edit.",
+   "page": "tool-system",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Skill router prompt",
+   "definition": "tools/tool_manager.py:82 single-shot prompt (gpt-4o-mini) emitting a bare comma-separated list of skill names or \"none\"; implements progressive disclosure (router sees only one-line skill descriptions).",
+   "page": "prompts",
+   "anchor": "concepts"
+  },
+  {
+   "term": "skip_learning / benchmark sync",
+   "definition": "When skip_learning is true (benchmark final question), retrieve_memories_node first awaits all PENDING_LEARNING_TASKS so memory writes complete before retrieval (agent.py:1522-1527).",
+   "page": "architecture",
+   "anchor": "concepts"
+  },
+  {
+   "term": "StateGraph(AgentState)",
+   "definition": "The LangGraph graph object built at agent.py:3514, parameterized by the AgentState TypedDict; compiled to `app` at line 3527 and invoked via `app.ainvoke(initial_state)`.",
+   "page": "architecture",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Storage timestamp",
+   "definition": "The DB save time, emitted as [STORED_AT: YYYY-MM-DD HH:MM:SS] by VectorMemoryManager._format_memory (agent.py:1037). It is a storage-recency signal only and must never be used as an event date.",
+   "page": "temporal-reasoning",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Structured artifact extraction",
+   "definition": "A ~575-line deterministic (regex/heuristic, non-LLM) module in agent.py (lines 359-935) that mines markdown tables, lists, explicit artifact blocks, numbered facts, and ordered sequences into row-level Episodic memories, capped at MAX_STRUCTURED_ARTIFACT_MEMORIES = 60.",
+   "page": "evolution",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Structured artifact unit",
+   "definition": "A single deterministically-extracted memory string like \"On <time>, in <context>, table row <label>: <k=v>; ...\" produced by a regex extractor, distinct from LLM-summarized prose memories.",
+   "page": "structured-artifacts",
+   "anchor": "concepts"
+  },
+  {
+   "term": "system_instruction",
+   "definition": "agent.py:2007 the main generation system prompt (gpt-4.1): identity/persona, tool-use protocol, REQUIRED_DATA skepticism protocol, and the JSON output contract {agent_response, flags, hyde_queries}.",
+   "page": "prompts",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Tag routing",
+   "definition": "Procedural rules are tagged; the retrieval node asks gpt-4o-mini (retrieval_llm) to pick relevant tags (always including \"global\"), then filters all_rules by tag match before formatting — so the model sees only relevant rules, not every rule forever.",
+   "page": "memory-system",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Targeted fallback search",
+   "definition": "The second retrieval pass: semantic_db.search and episodic_db.search run for every dynamic query with top_k=20, threshold=0.28, gathered concurrently via asyncio.gather (agent.py:2420-2424).",
+   "page": "self-correcting-retrieval",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Temporal Anchor Rule",
+   "definition": "The set of rules (agent.py:2172 generation, agent.py:2513 fallback) that choose the reference point for date math: explicit prompt anchors win, event-to-event comparisons use event dates, bare relative phrases use question time, and a named reference event overrides question time.",
+   "page": "temporal-reasoning",
+   "anchor": "concepts"
+  },
+  {
+   "term": "text-embedding-3-large @ 1536",
+   "definition": "OpenAI embedding model EMBED_MODEL (agent.py:83) requested with an explicit dimensions=1536 (agent.py:89), truncating the model's native 3072-dim output to match self.dim=1536 (agent.py:966).",
+   "page": "vector-store",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Three-tier memory",
+   "definition": "Semantic (durable user facts), Episodic (events/experiences), Procedural (behavioral rules) — present from v1 as folder names, formalized as separate VectorMemoryManager('Semantic'/'Episodic') instances plus a rules store from v2 onward.",
+   "page": "evolution",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Token metrics accounting",
+   "definition": "get_token_metrics (agent.py:937) reads LangChain usage_metadata (or response_metadata.token_usage fallback); in_tokens/out_tokens are summed across the ReAct loop, forced-stop, and fallback calls, then written to state['metrics'] as generation_in/generation_out.",
+   "page": "generation",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Vague recency vs specific relative date",
+   "definition": "Learning splits 'recently/lately/a while ago' (report-time context, stored 'As of [date], user reported recently...') from resolvable expressions like 'yesterday'/'last Sunday' that get converted to absolute dates (agent.py:2819-2828).",
+   "page": "temporal-reasoning",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Vector duplicate check",
+   "definition": "After embedding, each ADD vector is searched against the FAISS index; a top-1 cosine score >= 0.95 (agent.py:1081, 1154) skips the ADD as a near-duplicate.",
+   "page": "structured-artifacts",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Vector near-duplicate check",
+   "definition": "Before appending a new vector, the index is searched for its top-1 neighbor; if cosine score >= 0.95 the ADD is skipped (agent.py:1079-1083, 1152-1156).",
+   "page": "vector-store",
+   "anchor": "concepts"
+  },
+  {
+   "term": "Vector record shape",
+   "definition": "Each semantic/episodic record is a dict: id (uuid4), agent_id, memory_type (\"Semantic\"/\"Episodic\"), content, embedding (1536-float list), created_at, updated_at — persisted in memories.json alongside an index.faiss.",
+   "page": "memory-system",
+   "anchor": "concepts"
+  },
+  {
+   "term": "vector_queries (1-4)",
+   "definition": "Four role-specialized queries: Q1 Comprehensive Baseline (3rd-person factual statement), Q2 Entity Focus/Relational Anchor (objects/places, the 'Y' of 'X before Y'), Q3 Action Focus/Relational Target (verbs/concepts, the 'X'), Q4 Literal Unit & Noun Net (raw nouns/numbers/units, no verbs, <6 words).",
+   "page": "retrieval-pipeline",
+   "anchor": "concepts"
+  },
+  {
+   "term": "VectorMemoryManager",
+   "definition": "The storage abstraction introduced in agent_v2.py:205. In v2/v3 it wraps Supabase pgvector RPC `match_memories`; in agent.py:961 it is rewritten to use local FAISS `IndexFlatIP` + JSON files under local_memory/<AGENT_ID>/.",
+   "page": "evolution",
+   "anchor": "concepts"
+  },
+  {
+   "term": "wipe_all_memories_for_api",
+   "definition": "The API-safe wipe (agent.py:1381). It first awaits wait_for_pending_learning_before_wipe() so in-flight background learning tasks finish writing, then calls wipe_all_memories() to clear the semantic/episodic FAISS stores and procedural rules for this AGENT_ID.",
+   "page": "api-deployment",
+   "anchor": "concepts"
+  }
+ ],
+ "graph": {
+  "nodes": [
+   {
+    "id": "stategraph",
+    "label": "StateGraph(AgentState)",
+    "type": "class",
+    "page": "architecture"
+   },
+   {
+    "id": "agentstate",
+    "label": "AgentState TypedDict",
+    "type": "data",
+    "page": "architecture"
+   },
+   {
+    "id": "retrieve_node",
+    "label": "retrieve_memories_node",
+    "type": "function",
+    "page": "architecture"
+   },
+   {
+    "id": "route_tools_node",
+    "label": "route_tools_node",
+    "type": "function",
+    "page": "architecture"
+   },
+   {
+    "id": "generate_node",
+    "label": "generate_response_node",
+    "type": "function",
+    "page": "architecture"
+   },
+   {
+    "id": "update_node",
+    "label": "update_memories_node (unwired)",
+    "type": "function",
+    "page": "architecture"
+   },
+   {
+    "id": "route_after_gen",
+    "label": "route_after_generation (dead)",
+    "type": "function",
+    "page": "architecture"
+   },
+   {
+    "id": "bg_learning",
+    "label": "background_memory_update",
+    "type": "function",
+    "page": "architecture"
+   },
+   {
+    "id": "main_loop",
+    "label": "main_chat_loop",
+    "type": "function",
+    "page": "architecture"
+   },
+   {
+    "id": "retrieval_llm",
+    "label": "retrieval_llm gpt-4o-mini",
+    "type": "model",
+    "page": "architecture"
+   },
+   {
+    "id": "gen_llm",
+    "label": "gen_llm gpt-4.1",
+    "type": "model",
+    "page": "architecture"
+   },
+   {
+    "id": "learn_llm",
+    "label": "learn_llm gpt-4.1",
+    "type": "model",
+    "page": "architecture"
+   },
+   {
+    "id": "embed_client",
+    "label": "embeddings text-embedding-3-large",
+    "type": "model",
+    "page": "architecture"
+   },
+   {
+    "id": "pending_tasks",
+    "label": "PENDING_LEARNING_TASKS",
+    "type": "data",
+    "page": "architecture"
+   },
+   {
+    "id": "caller",
+    "label": "External caller (POST /api/chat)",
+    "type": "file",
+    "page": "data-flow"
+   },
+   {
+    "id": "connector",
+    "label": "get_quarq_response",
+    "type": "function",
+    "page": "data-flow"
+   },
+   {
+    "id": "app",
+    "label": "app.ainvoke (LangGraph)",
+    "type": "module",
+    "page": "data-flow"
+   },
+   {
+    "id": "retrieve",
+    "label": "retrieve_memories_node",
+    "type": "function",
+    "page": "data-flow"
+   },
+   {
+    "id": "route_tools",
+    "label": "route_tools_node",
+    "type": "function",
+    "page": "data-flow"
+   },
+   {
+    "id": "generate",
+    "label": "generate_response_node",
+    "type": "function",
+    "page": "data-flow"
+   },
+   {
+    "id": "react",
+    "label": "ReAct loop",
+    "type": "concept",
+    "page": "data-flow"
+   },
+   {
+    "id": "required_data",
+    "label": "REQUIRED_DATA fallback",
+    "type": "concept",
+    "page": "data-flow"
+   },
+   {
+    "id": "vectordb",
+    "label": "semantic_db / episodic_db (FAISS)",
+    "type": "data",
+    "page": "data-flow"
+   },
+   {
+    "id": "genllm",
+    "label": "gpt-4.1 (gen_llm)",
+    "type": "model",
+    "page": "data-flow"
+   },
+   {
+    "id": "retrllm",
+    "label": "gpt-4o-mini (retrieval_llm)",
+    "type": "model",
+    "page": "data-flow"
+   },
+   {
+    "id": "agent-id",
+    "label": "AGENT_ID namespacing",
+    "type": "concept",
+    "page": "memory-system"
+   },
+   {
+    "id": "vector-memory-manager",
+    "label": "VectorMemoryManager",
+    "type": "class",
+    "page": "memory-system"
+   },
+   {
+    "id": "semantic-db",
+    "label": "semantic_db",
+    "type": "data",
+    "page": "memory-system"
+   },
+   {
+    "id": "episodic-db",
+    "label": "episodic_db",
+    "type": "data",
+    "page": "memory-system"
+   },
+   {
+    "id": "procedural-rules",
+    "label": "rules.json (procedural)",
+    "type": "data",
+    "page": "memory-system"
+   },
+   {
+    "id": "format-memory",
+    "label": "_format_memory",
+    "type": "function",
+    "page": "memory-system"
+   },
+   {
+    "id": "sort-recency",
+    "label": "sort_memories_by_recency",
+    "type": "function",
+    "page": "memory-system"
+   },
+   {
+    "id": "format-context",
+    "label": "format_memory_context_for_prompt",
+    "type": "function",
+    "page": "memory-system"
+   },
+   {
+    "id": "get-rules",
+    "label": "get_formatted_rules_with_ids",
+    "type": "function",
+    "page": "memory-system"
+   },
+   {
+    "id": "retrieve-node",
+    "label": "retrieve_memories_node",
+    "type": "function",
+    "page": "memory-system"
+   },
+   {
+    "id": "embed-client",
+    "label": "text-embedding-3-large",
+    "type": "model",
+    "page": "memory-system"
+   },
+   {
+    "id": "wipe",
+    "label": "wipe_all_memories",
+    "type": "function",
+    "page": "memory-system"
+   },
+   {
+    "id": "faiss-indexflatip",
+    "label": "FAISS IndexFlatIP",
+    "type": "concept",
+    "page": "vector-store"
+   },
+   {
+    "id": "memories-json",
+    "label": "memories.json",
+    "type": "data",
+    "page": "vector-store"
+   },
+   {
+    "id": "index-faiss",
+    "label": "index.faiss",
+    "type": "data",
+    "page": "vector-store"
+   },
+   {
+    "id": "execute-actions",
+    "label": "execute_actions",
+    "type": "function",
+    "page": "vector-store"
+   },
+   {
+    "id": "add-batch-locked",
+    "label": "_execute_add_batch_locked",
+    "type": "function",
+    "page": "vector-store"
+   },
+   {
+    "id": "mutation-locked",
+    "label": "_execute_mutation_action_locked",
+    "type": "function",
+    "page": "vector-store"
+   },
+   {
+    "id": "search",
+    "label": "search(top_k,threshold)",
+    "type": "function",
+    "page": "vector-store"
+   },
+   {
+    "id": "keyword-search",
+    "label": "keyword_search",
+    "type": "function",
+    "page": "vector-store"
+   },
+   {
+    "id": "rebuild-index",
+    "label": "_rebuild_index / _load_or_rebuild_index",
+    "type": "function",
+    "page": "vector-store"
+   },
+   {
+    "id": "retrieval-pipeline",
+    "label": "HyDE retrieval pipeline",
+    "type": "concept",
+    "page": "vector-store"
+   },
+   {
+    "id": "retrieve-memories-node",
+    "label": "retrieve_memories_node",
+    "type": "function",
+    "page": "retrieval-pipeline"
+   },
+   {
+    "id": "hyde-prompt",
+    "label": "hyde_prompt (search plan)",
+    "type": "concept",
+    "page": "retrieval-pipeline"
+   },
+   {
+    "id": "retrieval-llm",
+    "label": "retrieval_llm (gpt-4o-mini)",
+    "type": "model",
+    "page": "retrieval-pipeline"
+   },
+   {
+    "id": "vector-queries",
+    "label": "vector_queries 1-4",
+    "type": "data",
+    "page": "retrieval-pipeline"
+   },
+   {
+    "id": "keywords-element",
+    "label": "keywords (exact)",
+    "type": "data",
+    "page": "retrieval-pipeline"
+   },
+   {
+    "id": "search-mode",
+    "label": "search_mode + threshold",
+    "type": "concept",
+    "page": "retrieval-pipeline"
+   },
+   {
+    "id": "id-dedup",
+    "label": "deduplicate_memories",
+    "type": "function",
+    "page": "retrieval-pipeline"
+   },
+   {
+    "id": "recency-sort",
+    "label": "sort_memories_by_recency",
+    "type": "function",
+    "page": "retrieval-pipeline"
+   },
+   {
+    "id": "tag-prompt",
+    "label": "tag_prompt routing",
+    "type": "concept",
+    "page": "retrieval-pipeline"
+   },
+   {
+    "id": "self-correct-retrieval",
+    "label": "REQUIRED_DATA re-retrieval",
+    "type": "concept",
+    "page": "retrieval-pipeline"
+   },
+   {
+    "id": "extract-aggregator",
+    "label": "extract_structured_artifact_memories",
+    "type": "function",
+    "page": "structured-artifacts"
+   },
+   {
+    "id": "table-row-extractor",
+    "label": "extract_markdown_table_row_memories",
+    "type": "function",
+    "page": "structured-artifacts"
+   },
+   {
+    "id": "explicit-block-extractor",
+    "label": "extract_explicit_artifact_block_memories",
+    "type": "function",
+    "page": "structured-artifacts"
+   },
+   {
+    "id": "list-item-extractor",
+    "label": "extract_artifact_list_item_memories",
+    "type": "function",
+    "page": "structured-artifacts"
+   },
+   {
+    "id": "factual-numbered-extractor",
+    "label": "extract_factual_numbered_item_memories",
+    "type": "function",
+    "page": "structured-artifacts"
+   },
+   {
+    "id": "ordered-seq-extractor",
+    "label": "extract_ordered_sequence_memories",
+    "type": "function",
+    "page": "structured-artifacts"
+   },
+   {
+    "id": "named-anchor",
+    "label": "_has_named_list_anchor",
+    "type": "function",
+    "page": "structured-artifacts"
+   },
+   {
+    "id": "dedupe",
+    "label": "_dedupe_keep_order",
+    "type": "function",
+    "page": "structured-artifacts"
+   },
+   {
+    "id": "caps",
+    "label": "MAX_* caps (60 / 10)",
+    "type": "data",
+    "page": "structured-artifacts"
+   },
+   {
+    "id": "learn-memory",
+    "label": "learn_memory (Episodic pass)",
+    "type": "function",
+    "page": "structured-artifacts"
+   },
+   {
+    "id": "broad-episodic",
+    "label": "learn_broad_episodic_memory",
+    "type": "function",
+    "page": "structured-artifacts"
+   },
+   {
+    "id": "episodic-store",
+    "label": "Episodic FAISS store",
+    "type": "data",
+    "page": "structured-artifacts"
+   },
+   {
+    "id": "learn-llm",
+    "label": "learning LLM",
+    "type": "model",
+    "page": "structured-artifacts"
+   },
+   {
+    "id": "generate-response-node",
+    "label": "generate_response_node",
+    "type": "function",
+    "page": "learning-pipeline"
+   },
+   {
+    "id": "bounded-learning",
+    "label": "bounded_learning (fire-and-forget)",
+    "type": "function",
+    "page": "learning-pipeline"
+   },
+   {
+    "id": "learning-semaphore",
+    "label": "LEARNING_SEMAPHORE(4)",
+    "type": "concept",
+    "page": "learning-pipeline"
+   },
+   {
+    "id": "pending-tasks",
+    "label": "PENDING_LEARNING_TASKS",
+    "type": "data",
+    "page": "learning-pipeline"
+   },
+   {
+    "id": "background-memory-update",
+    "label": "background_memory_update",
+    "type": "function",
+    "page": "learning-pipeline"
+   },
+   {
+    "id": "learn-vector-memory",
+    "label": "learn_vector_memory",
+    "type": "function",
+    "page": "learning-pipeline"
+   },
+   {
+    "id": "learn-broad-episodic",
+    "label": "learn_broad_episodic_memory",
+    "type": "function",
+    "page": "learning-pipeline"
+   },
+   {
+    "id": "learn-procedural",
+    "label": "learn_procedural_memory",
+    "type": "function",
+    "page": "learning-pipeline"
+   },
+   {
+    "id": "execute-procedural-action",
+    "label": "execute_procedural_action",
+    "type": "function",
+    "page": "learning-pipeline"
+   },
+   {
+    "id": "persistent-retry",
+    "label": "persistent_network_retry",
+    "type": "concept",
+    "page": "learning-pipeline"
+   },
+   {
+    "id": "structured-artifacts",
+    "label": "extract_structured_artifact_memories",
+    "type": "function",
+    "page": "learning-pipeline"
+   },
+   {
+    "id": "vector-db",
+    "label": "semantic_db / episodic_db (FAISS)",
+    "type": "data",
+    "page": "learning-pipeline"
+   },
+   {
+    "id": "rules-json",
+    "label": "rules.json (procedural store)",
+    "type": "file",
+    "page": "learning-pipeline"
+   },
+   {
+    "id": "generate_response_node",
+    "label": "generate_response_node",
+    "type": "function",
+    "page": "generation"
+   },
+   {
+    "id": "system_instruction",
+    "label": "system_instruction + identity",
+    "type": "data",
+    "page": "generation"
+   },
+   {
+    "id": "final_user_prompt",
+    "label": "final_user_prompt (context + CoT)",
+    "type": "data",
+    "page": "generation"
+   },
+   {
+    "id": "react_loop",
+    "label": "ReAct loop (max 5)",
+    "type": "concept",
+    "page": "generation"
+   },
+   {
+    "id": "json_contract",
+    "label": "JSON answer contract",
+    "type": "data",
+    "page": "generation"
+   },
+   {
+    "id": "extract_json_block",
+    "label": "extract_json_block",
+    "type": "function",
+    "page": "generation"
+   },
+   {
+    "id": "required_data_fallback",
+    "label": "REQUIRED_DATA fallback",
+    "type": "concept",
+    "page": "generation"
+   },
+   {
+    "id": "target_queries",
+    "label": "extract_target_queries_from_thinking",
+    "type": "function",
+    "page": "generation"
+   },
+   {
+    "id": "vector_dbs",
+    "label": "semantic_db / episodic_db .search",
+    "type": "data",
+    "page": "generation"
+   },
+   {
+    "id": "get_token_metrics",
+    "label": "get_token_metrics",
+    "type": "function",
+    "page": "generation"
+   },
+   {
+    "id": "background_learning",
+    "label": "background_memory_update",
+    "type": "function",
+    "page": "generation"
+   },
+   {
+    "id": "temporal-truth-protocol",
+    "label": "Temporal Truth Protocol",
+    "type": "concept",
+    "page": "temporal-reasoning"
+   },
+   {
+    "id": "storage-timestamp",
+    "label": "Storage timestamp (STORED_AT)",
+    "type": "data",
+    "page": "temporal-reasoning"
+   },
+   {
+    "id": "narrative-date",
+    "label": "Narrative / event date",
+    "type": "concept",
+    "page": "temporal-reasoning"
+   },
+   {
+    "id": "current-date",
+    "label": "AgentState.current_date",
+    "type": "data",
+    "page": "temporal-reasoning"
+   },
+   {
+    "id": "temporal-anchor-rule",
+    "label": "Temporal Anchor Rule",
+    "type": "concept",
+    "page": "temporal-reasoning"
+   },
+   {
+    "id": "howlongago-guard",
+    "label": "How-long-ago query guard",
+    "type": "concept",
+    "page": "temporal-reasoning"
+   },
+   {
+    "id": "cross-session-ledger",
+    "label": "Cross-Session Temporal Ledger",
+    "type": "concept",
+    "page": "temporal-reasoning"
+   },
+   {
+    "id": "format-memory-context",
+    "label": "format_memory_context_for_prompt",
+    "type": "function",
+    "page": "temporal-reasoning"
+   },
+   {
+    "id": "hyde-node",
+    "label": "retrieve_memories_node (HyDE)",
+    "type": "function",
+    "page": "temporal-reasoning"
+   },
+   {
+    "id": "generate-response",
+    "label": "generate_response_node",
+    "type": "function",
+    "page": "temporal-reasoning"
+   },
+   {
+    "id": "learning-node",
+    "label": "learning extractor",
+    "type": "function",
+    "page": "temporal-reasoning"
+   },
+   {
+    "id": "eval-runner",
+    "label": "run_dataset_evals",
+    "type": "file",
+    "page": "temporal-reasoning"
+   },
+   {
+    "id": "numeric-protocol",
+    "label": "Numeric Protocol",
+    "type": "concept",
+    "page": "quantitative-reasoning"
+   },
+   {
+    "id": "numeric-binding",
+    "label": "Numeric Binding 4-tuple",
+    "type": "concept",
+    "page": "quantitative-reasoning"
+   },
+   {
+    "id": "precision-hierarchy",
+    "label": "Precision Hierarchy",
+    "type": "concept",
+    "page": "quantitative-reasoning"
+   },
+   {
+    "id": "numeric-ledger",
+    "label": "Numeric Ledger",
+    "type": "concept",
+    "page": "quantitative-reasoning"
+   },
+   {
+    "id": "conflict-table",
+    "label": "Conflict Table",
+    "type": "concept",
+    "page": "quantitative-reasoning"
+   },
+   {
+    "id": "gen-node",
+    "label": "generate_response_node",
+    "type": "function",
+    "page": "quantitative-reasoning"
+   },
+   {
+    "id": "learn-node",
+    "label": "learning consolidation prompt",
+    "type": "function",
+    "page": "quantitative-reasoning"
+   },
+   {
+    "id": "gen-llm",
+    "label": "gen_llm gpt-4.1",
+    "type": "model",
+    "page": "quantitative-reasoning"
+   },
+   {
+    "id": "query4",
+    "label": "Query 4 Literal Unit Net",
+    "type": "concept",
+    "page": "quantitative-reasoning"
+   },
+   {
+    "id": "required-data",
+    "label": "REQUIRED_DATA recovery",
+    "type": "concept",
+    "page": "quantitative-reasoning"
+   },
+   {
+    "id": "ordered-seq",
+    "label": "extract_ordered_sequence_memories",
+    "type": "function",
+    "page": "quantitative-reasoning"
+   },
+   {
+    "id": "required-data-flag",
+    "label": "REQUIRED_DATA flag",
+    "type": "concept",
+    "page": "self-correcting-retrieval"
+   },
+   {
+    "id": "hyde-queries",
+    "label": "hyde_queries",
+    "type": "data",
+    "page": "self-correcting-retrieval"
+   },
+   {
+    "id": "extract-target-queries",
+    "label": "extract_target_queries_from_thinking",
+    "type": "function",
+    "page": "self-correcting-retrieval"
+   },
+   {
+    "id": "dynamic-queries",
+    "label": "dynamic_queries",
+    "type": "data",
+    "page": "self-correcting-retrieval"
+   },
+   {
+    "id": "fallback-search",
+    "label": "targeted fallback search (0.28)",
+    "type": "concept",
+    "page": "self-correcting-retrieval"
+   },
+   {
+    "id": "fallback-dedupe",
+    "label": "fallback_dedupe",
+    "type": "function",
+    "page": "self-correcting-retrieval"
+   },
+   {
+    "id": "override-command",
+    "label": "CRITICAL OVERRIDE prompt",
+    "type": "concept",
+    "page": "self-correcting-retrieval"
+   },
+   {
+    "id": "background-learning",
+    "label": "background_memory_update",
+    "type": "function",
+    "page": "self-correcting-retrieval"
+   },
+   {
+    "id": "discover-skills",
+    "label": "discover_skills()",
+    "type": "function",
+    "page": "tool-system"
+   },
+   {
+    "id": "skill-md",
+    "label": "skill.md frontmatter",
+    "type": "data",
+    "page": "tool-system"
+   },
+   {
+    "id": "tools-export",
+    "label": "<FOLDER>_TOOLS export",
+    "type": "data",
+    "page": "tool-system"
+   },
+   {
+    "id": "skill-registry",
+    "label": "_SKILLS registry",
+    "type": "data",
+    "page": "tool-system"
+   },
+   {
+    "id": "select-skills",
+    "label": "select_skills()",
+    "type": "function",
+    "page": "tool-system"
+   },
+   {
+    "id": "router-llm",
+    "label": "gpt-4o-mini router",
+    "type": "model",
+    "page": "tool-system"
+   },
+   {
+    "id": "load-skill",
+    "label": "load_skill()",
+    "type": "function",
+    "page": "tool-system"
+   },
+   {
+    "id": "route-tools-node",
+    "label": "route_tools_node",
+    "type": "function",
+    "page": "tool-system"
+   },
+   {
+    "id": "generate-node",
+    "label": "generate_response_node",
+    "type": "function",
+    "page": "tool-system"
+   },
+   {
+    "id": "react-loop",
+    "label": "ReAct loop (max 5)",
+    "type": "concept",
+    "page": "tool-system"
+   },
+   {
+    "id": "progressive-disclosure",
+    "label": "Progressive disclosure",
+    "type": "concept",
+    "page": "tool-system"
+   },
+   {
+    "id": "skills",
+    "label": "4 bundled skills",
+    "type": "module",
+    "page": "tool-system"
+   },
+   {
+    "id": "router-prompt",
+    "label": "Skill router prompt",
+    "type": "function",
+    "page": "prompts"
+   },
+   {
+    "id": "system-instruction",
+    "label": "system_instruction",
+    "type": "concept",
+    "page": "prompts"
+   },
+   {
+    "id": "final-user-prompt",
+    "label": "final_user_prompt (CoT + grounding)",
+    "type": "concept",
+    "page": "prompts"
+   },
+   {
+    "id": "fallback-prompt",
+    "label": "Override/fallback prompt",
+    "type": "concept",
+    "page": "prompts"
+   },
+   {
+    "id": "learn-vector",
+    "label": "learn_vector_memory",
+    "type": "function",
+    "page": "prompts"
+   },
+   {
+    "id": "learn-broad",
+    "label": "learn_broad_episodic_memory",
+    "type": "function",
+    "page": "prompts"
+   },
+   {
+    "id": "binary-judge",
+    "label": "binary_judge prompt",
+    "type": "function",
+    "page": "prompts"
+   },
+   {
+    "id": "gpt-4o-mini",
+    "label": "gpt-4o-mini",
+    "type": "model",
+    "page": "prompts"
+   },
+   {
+    "id": "gpt-4.1",
+    "label": "gpt-4.1",
+    "type": "model",
+    "page": "prompts"
+   },
+   {
+    "id": "gpt-5",
+    "label": "gpt-5",
+    "type": "model",
+    "page": "prompts"
+   },
+   {
+    "id": "longmemeval",
+    "label": "LongMemEval-S dataset",
+    "type": "data",
+    "page": "benchmarks"
+   },
+   {
+    "id": "run_serial",
+    "label": "run_dataset_evals.py",
+    "type": "module",
+    "page": "benchmarks"
+   },
+   {
+    "id": "run_parallel",
+    "label": "run_dataset_evals_parallel.py",
+    "type": "module",
+    "page": "benchmarks"
+   },
+   {
+    "id": "run_sample",
+    "label": "run_dataset_evals_sample.py",
+    "type": "module",
+    "page": "benchmarks"
+   },
+   {
+    "id": "chunk_history",
+    "label": "chunk_history()",
+    "type": "function",
+    "page": "benchmarks"
+   },
+   {
+    "id": "feed_chunks",
+    "label": "feed_memory_chunks()",
+    "type": "function",
+    "page": "benchmarks"
+   },
+   {
+    "id": "binary_judge",
+    "label": "binary_judge()",
+    "type": "function",
+    "page": "benchmarks"
+   },
+   {
+    "id": "gpt5",
+    "label": "gpt-5 judge",
+    "type": "model",
+    "page": "benchmarks"
+   },
+   {
+    "id": "get_quarq_response",
+    "label": "get_quarq_response()",
+    "type": "function",
+    "page": "benchmarks"
+   },
+   {
+    "id": "ingestion_prompt",
+    "label": "is_memory_ingestion_prompt",
+    "type": "function",
+    "page": "benchmarks"
+   },
+   {
+    "id": "faiss_store",
+    "label": "per-AGENT_ID FAISS folder",
+    "type": "data",
+    "page": "benchmarks"
+   },
+   {
+    "id": "results_json",
+    "label": "longmemeval_results.json",
+    "type": "file",
+    "page": "benchmarks"
+   },
+   {
+    "id": "monitor",
+    "label": "monitor_results.py",
+    "type": "module",
+    "page": "benchmarks"
+   },
+   {
+    "id": "node_dispatcher",
+    "label": "Node dispatcher",
+    "type": "concept",
+    "page": "api-deployment"
+   },
+   {
+    "id": "main_py",
+    "label": "main.py FastAPI worker",
+    "type": "file",
+    "page": "api-deployment"
+   },
+   {
+    "id": "chat_endpoint",
+    "label": "POST /api/chat",
+    "type": "function",
+    "page": "api-deployment"
+   },
+   {
+    "id": "wipe_endpoint",
+    "label": "POST /api/memories/wipe",
+    "type": "function",
+    "page": "api-deployment"
+   },
+   {
+    "id": "agent_state",
+    "label": "AgentState",
+    "type": "data",
+    "page": "api-deployment"
+   },
+   {
+    "id": "app_graph",
+    "label": "compiled LangGraph app",
+    "type": "module",
+    "page": "api-deployment"
+   },
+   {
+    "id": "wipe_api",
+    "label": "wipe_all_memories_for_api",
+    "type": "function",
+    "page": "api-deployment"
+   },
+   {
+    "id": "pending_learning",
+    "label": "PENDING_LEARNING_TASKS",
+    "type": "data",
+    "page": "api-deployment"
+   },
+   {
+    "id": "env_config",
+    "label": "env vars (.env)",
+    "type": "data",
+    "page": "api-deployment"
+   },
+   {
+    "id": "openai_models",
+    "label": "gpt-4.1 / gpt-4o-mini / text-embedding-3-large",
+    "type": "model",
+    "page": "api-deployment"
+   },
+   {
+    "id": "local_memory",
+    "label": "local_memory/<AGENT_ID>",
+    "type": "data",
+    "page": "api-deployment"
+   },
+   {
+    "id": "agent_v1",
+    "label": "agent_v1.py (516, v0.1.0)",
+    "type": "file",
+    "page": "evolution"
+   },
+   {
+    "id": "agent_v2",
+    "label": "agent_v2.py (1054, v0.2.0)",
+    "type": "file",
+    "page": "evolution"
+   },
+   {
+    "id": "agent_v3",
+    "label": "agent_v3.py (1808, v0.3.0)",
+    "type": "file",
+    "page": "evolution"
+   },
+   {
+    "id": "agent_py",
+    "label": "agent.py (3566, v0.4.0)",
+    "type": "file",
+    "page": "evolution"
+   },
+   {
+    "id": "txt_memory",
+    "label": "flat .txt memory files",
+    "type": "data",
+    "page": "evolution"
+   },
+   {
+    "id": "supabase",
+    "label": "Supabase pgvector",
+    "type": "data",
+    "page": "evolution"
+   },
+   {
+    "id": "faiss",
+    "label": "local FAISS IndexFlatIP",
+    "type": "data",
+    "page": "evolution"
+   },
+   {
+    "id": "vmm",
+    "label": "VectorMemoryManager",
+    "type": "class",
+    "page": "evolution"
+   },
+   {
+    "id": "hyde",
+    "label": "HyDE 4-query planner",
+    "type": "concept",
+    "page": "evolution"
+   },
+   {
+    "id": "artifact_extract",
+    "label": "structured artifact extraction",
+    "type": "function",
+    "page": "evolution"
+   },
+   {
+    "id": "langgraph",
+    "label": "3-node LangGraph",
+    "type": "module",
+    "page": "evolution"
+   }
+  ],
+  "edges": [
+   {
+    "from": "main_loop",
+    "to": "stategraph",
+    "label": "invokes via app.ainvoke"
+   },
+   {
+    "from": "stategraph",
+    "to": "agentstate",
+    "label": "typed by"
+   },
+   {
+    "from": "stategraph",
+    "to": "retrieve_node",
+    "label": "START routes to"
+   },
+   {
+    "from": "retrieve_node",
+    "to": "route_tools_node",
+    "label": "edge to"
+   },
+   {
+    "from": "route_tools_node",
+    "to": "generate_node",
+    "label": "edge to"
+   },
+   {
+    "from": "generate_node",
+    "to": "stategraph",
+    "label": "edge to END"
+   },
+   {
+    "from": "retrieve_node",
+    "to": "retrieval_llm",
+    "label": "calls for HyDE"
+   },
+   {
+    "from": "generate_node",
+    "to": "gen_llm",
+    "label": "calls for synthesis"
+   },
+   {
+    "from": "generate_node",
+    "to": "bg_learning",
+    "label": "spawns task"
+   },
+   {
+    "from": "bg_learning",
+    "to": "learn_llm",
+    "label": "calls for extraction"
+   },
+   {
+    "from": "generate_node",
+    "to": "pending_tasks",
+    "label": "registers task in"
+   },
+   {
+    "from": "retrieve_node",
+    "to": "pending_tasks",
+    "label": "awaits (benchmark sync)"
+   },
+   {
+    "from": "route_after_gen",
+    "to": "update_node",
+    "label": "would route to (disabled)"
+   },
+   {
+    "from": "retrieve_node",
+    "to": "embed_client",
+    "label": "embeds queries with"
+   },
+   {
+    "from": "caller",
+    "to": "connector",
+    "label": "calls"
+   },
+   {
+    "from": "connector",
+    "to": "agentstate",
+    "label": "builds"
+   },
+   {
+    "from": "connector",
+    "to": "app",
+    "label": "calls ainvoke with"
+   },
+   {
+    "from": "app",
+    "to": "retrieve",
+    "label": "routes to (START)"
+   },
+   {
+    "from": "retrieve",
+    "to": "route_tools",
+    "label": "routes to"
+   },
+   {
+    "from": "route_tools",
+    "to": "generate",
+    "label": "routes to"
+   },
+   {
+    "from": "retrieve",
+    "to": "retrllm",
+    "label": "calls (HyDE + tag routing)"
+   },
+   {
+    "from": "retrieve",
+    "to": "vectordb",
+    "label": "searches"
+   },
+   {
+    "from": "retrieve",
+    "to": "agentstate",
+    "label": "writes contexts"
+   },
+   {
+    "from": "generate",
+    "to": "genllm",
+    "label": "calls"
+   },
+   {
+    "from": "generate",
+    "to": "react",
+    "label": "runs if skills selected"
+   },
+   {
+    "from": "generate",
+    "to": "required_data",
+    "label": "triggers on flag"
+   },
+   {
+    "from": "required_data",
+    "to": "vectordb",
+    "label": "re-searches @0.28"
+   },
+   {
+    "from": "generate",
+    "to": "bg_learning",
+    "label": "fires detached task"
+   },
+   {
+    "from": "bg_learning",
+    "to": "vectordb",
+    "label": "persists to"
+   },
+   {
+    "from": "generate",
+    "to": "connector",
+    "label": "returns response+metrics+contexts (END)"
+   },
+   {
+    "from": "agent-id",
+    "to": "vector-memory-manager",
+    "label": "namespaces folders for"
+   },
+   {
+    "from": "agent-id",
+    "to": "procedural-rules",
+    "label": "namespaces"
+   },
+   {
+    "from": "vector-memory-manager",
+    "to": "semantic-db",
+    "label": "instantiates"
+   },
+   {
+    "from": "vector-memory-manager",
+    "to": "episodic-db",
+    "label": "instantiates"
+   },
+   {
+    "from": "vector-memory-manager",
+    "to": "embed-client",
+    "label": "calls"
+   },
+   {
+    "from": "vector-memory-manager",
+    "to": "format-memory",
+    "label": "emits lines via"
+   },
+   {
+    "from": "retrieve-node",
+    "to": "semantic-db",
+    "label": "searches"
+   },
+   {
+    "from": "retrieve-node",
+    "to": "episodic-db",
+    "label": "searches"
+   },
+   {
+    "from": "retrieve-node",
+    "to": "procedural-rules",
+    "label": "routes by tag"
+   },
+   {
+    "from": "retrieve-node",
+    "to": "sort-recency",
+    "label": "calls"
+   },
+   {
+    "from": "procedural-rules",
+    "to": "get-rules",
+    "label": "formatted by"
+   },
+   {
+    "from": "sort-recency",
+    "to": "format-context",
+    "label": "feeds prompt-ready lines to"
+   },
+   {
+    "from": "wipe",
+    "to": "vector-memory-manager",
+    "label": "clears"
+   },
+   {
+    "from": "vector-memory-manager",
+    "to": "faiss-indexflatip",
+    "label": "builds via _new_index"
+   },
+   {
+    "from": "vector-memory-manager",
+    "to": "embed-client",
+    "label": "calls for embeddings"
+   },
+   {
+    "from": "vector-memory-manager",
+    "to": "memories-json",
+    "label": "persists to"
+   },
+   {
+    "from": "vector-memory-manager",
+    "to": "index-faiss",
+    "label": "persists to"
+   },
+   {
+    "from": "execute-actions",
+    "to": "add-batch-locked",
+    "label": "flushes ADD buffer to"
+   },
+   {
+    "from": "execute-actions",
+    "to": "mutation-locked",
+    "label": "routes UPDATE/DELETE to"
+   },
+   {
+    "from": "add-batch-locked",
+    "to": "embed-client",
+    "label": "batch-embeds via aembed_documents"
+   },
+   {
+    "from": "add-batch-locked",
+    "to": "faiss-indexflatip",
+    "label": "index.add + 0.95 dup guard"
+   },
+   {
+    "from": "mutation-locked",
+    "to": "rebuild-index",
+    "label": "triggers on UPDATE/DELETE"
+   },
+   {
+    "from": "rebuild-index",
+    "to": "memories-json",
+    "label": "rebuilds index from"
+   },
+   {
+    "from": "search",
+    "to": "faiss-indexflatip",
+    "label": "queries (cosine top_k)"
+   },
+   {
+    "from": "retrieval-pipeline",
+    "to": "search",
+    "label": "calls with dynamic threshold"
+   },
+   {
+    "from": "retrieval-pipeline",
+    "to": "keyword-search",
+    "label": "calls for lexical recall"
+   },
+   {
+    "from": "search",
+    "to": "memories-json",
+    "label": "maps idx into records"
+   },
+   {
+    "from": "retrieve-memories-node",
+    "to": "retrieval-llm",
+    "label": "calls (HyDE + tag)"
+   },
+   {
+    "from": "retrieval-llm",
+    "to": "hyde-prompt",
+    "label": "executes"
+   },
+   {
+    "from": "hyde-prompt",
+    "to": "vector-queries",
+    "label": "produces"
+   },
+   {
+    "from": "hyde-prompt",
+    "to": "keywords-element",
+    "label": "produces"
+   },
+   {
+    "from": "hyde-prompt",
+    "to": "search-mode",
+    "label": "produces"
+   },
+   {
+    "from": "search-mode",
+    "to": "semantic-db",
+    "label": "sets threshold"
+   },
+   {
+    "from": "vector-queries",
+    "to": "semantic-db",
+    "label": "searched against"
+   },
+   {
+    "from": "vector-queries",
+    "to": "episodic-db",
+    "label": "searched against"
+   },
+   {
+    "from": "keywords-element",
+    "to": "semantic-db",
+    "label": "keyword_search"
+   },
+   {
+    "from": "semantic-db",
+    "to": "id-dedup",
+    "label": "feeds"
+   },
+   {
+    "from": "episodic-db",
+    "to": "id-dedup",
+    "label": "feeds"
+   },
+   {
+    "from": "id-dedup",
+    "to": "recency-sort",
+    "label": "feeds"
+   },
+   {
+    "from": "tag-prompt",
+    "to": "procedural-rules",
+    "label": "routes to"
+   },
+   {
+    "from": "recency-sort",
+    "to": "tag-prompt",
+    "label": "provides context"
+   },
+   {
+    "from": "retrieve-memories-node",
+    "to": "self-correct-retrieval",
+    "label": "hyde_queries reused by"
+   },
+   {
+    "from": "learn-memory",
+    "to": "extract-aggregator",
+    "label": "calls (Episodic only)"
+   },
+   {
+    "from": "broad-episodic",
+    "to": "extract-aggregator",
+    "label": "calls"
+   },
+   {
+    "from": "extract-aggregator",
+    "to": "table-row-extractor",
+    "label": "calls"
+   },
+   {
+    "from": "extract-aggregator",
+    "to": "explicit-block-extractor",
+    "label": "calls"
+   },
+   {
+    "from": "extract-aggregator",
+    "to": "list-item-extractor",
+    "label": "calls"
+   },
+   {
+    "from": "extract-aggregator",
+    "to": "factual-numbered-extractor",
+    "label": "calls"
+   },
+   {
+    "from": "extract-aggregator",
+    "to": "ordered-seq-extractor",
+    "label": "calls"
+   },
+   {
+    "from": "list-item-extractor",
+    "to": "named-anchor",
+    "label": "guards with"
+   },
+   {
+    "from": "extract-aggregator",
+    "to": "dedupe",
+    "label": "calls"
+   },
+   {
+    "from": "extract-aggregator",
+    "to": "caps",
+    "label": "truncates by"
+   },
+   {
+    "from": "list-item-extractor",
+    "to": "caps",
+    "label": "limited by per-block cap"
+   },
+   {
+    "from": "extract-aggregator",
+    "to": "learn-llm",
+    "label": "feeds units as prompt evidence"
+   },
+   {
+    "from": "learn-memory",
+    "to": "execute-actions",
+    "label": "force-appends omitted units to"
+   },
+   {
+    "from": "broad-episodic",
+    "to": "execute-actions",
+    "label": "force-appends omitted units to"
+   },
+   {
+    "from": "execute-actions",
+    "to": "episodic-store",
+    "label": "persists to (after dup/vector check)"
+   },
+   {
+    "from": "generate-response-node",
+    "to": "bounded-learning",
+    "label": "spawns via asyncio.create_task"
+   },
+   {
+    "from": "bounded-learning",
+    "to": "learning-semaphore",
+    "label": "acquires"
+   },
+   {
+    "from": "bounded-learning",
+    "to": "pending-tasks",
+    "label": "registers in"
+   },
+   {
+    "from": "bounded-learning",
+    "to": "background-memory-update",
+    "label": "calls"
+   },
+   {
+    "from": "background-memory-update",
+    "to": "learn-vector-memory",
+    "label": "gathers x2 (Semantic+Episodic)"
+   },
+   {
+    "from": "background-memory-update",
+    "to": "learn-broad-episodic",
+    "label": "gathers"
+   },
+   {
+    "from": "background-memory-update",
+    "to": "learn-procedural",
+    "label": "gathers"
+   },
+   {
+    "from": "persistent-retry",
+    "to": "learn-vector-memory",
+    "label": "guards (never-drop)"
+   },
+   {
+    "from": "persistent-retry",
+    "to": "learn-broad-episodic",
+    "label": "guards"
+   },
+   {
+    "from": "persistent-retry",
+    "to": "learn-procedural",
+    "label": "guards"
+   },
+   {
+    "from": "learn-vector-memory",
+    "to": "learn-llm",
+    "label": "invokes editor"
+   },
+   {
+    "from": "learn-vector-memory",
+    "to": "structured-artifacts",
+    "label": "injects (Episodic only)"
+   },
+   {
+    "from": "learn-vector-memory",
+    "to": "vector-db",
+    "label": "persists ADD/UPDATE/DELETE to"
+   },
+   {
+    "from": "learn-broad-episodic",
+    "to": "vector-db",
+    "label": "persists capsules to episodic_db"
+   },
+   {
+    "from": "learn-procedural",
+    "to": "execute-procedural-action",
+    "label": "applies actions via"
+   },
+   {
+    "from": "execute-procedural-action",
+    "to": "rules-json",
+    "label": "persists to"
+   },
+   {
+    "from": "retrieve-node",
+    "to": "pending-tasks",
+    "label": "awaits (benchmark sync)"
+   },
+   {
+    "from": "route_tools",
+    "to": "generate_response_node",
+    "label": "feeds selected_skills"
+   },
+   {
+    "from": "generate_response_node",
+    "to": "system_instruction",
+    "label": "assembles"
+   },
+   {
+    "from": "generate_response_node",
+    "to": "final_user_prompt",
+    "label": "assembles"
+   },
+   {
+    "from": "generate_response_node",
+    "to": "react_loop",
+    "label": "runs when skills selected"
+   },
+   {
+    "from": "react_loop",
+    "to": "gen_llm",
+    "label": "invokes (tool-bound)"
+   },
+   {
+    "from": "generate_response_node",
+    "to": "gen_llm",
+    "label": "invokes (normal/fallback)"
+   },
+   {
+    "from": "gen_llm",
+    "to": "json_contract",
+    "label": "emits"
+   },
+   {
+    "from": "generate_response_node",
+    "to": "extract_json_block",
+    "label": "calls"
+   },
+   {
+    "from": "extract_json_block",
+    "to": "json_contract",
+    "label": "parses"
+   },
+   {
+    "from": "json_contract",
+    "to": "required_data_fallback",
+    "label": "routes to if flag set"
+   },
+   {
+    "from": "required_data_fallback",
+    "to": "target_queries",
+    "label": "mines nouns via"
+   },
+   {
+    "from": "required_data_fallback",
+    "to": "vector_dbs",
+    "label": "re-searches top_k=20 thr=0.28"
+   },
+   {
+    "from": "required_data_fallback",
+    "to": "gen_llm",
+    "label": "second pass"
+   },
+   {
+    "from": "generate_response_node",
+    "to": "get_token_metrics",
+    "label": "accumulates tokens via"
+   },
+   {
+    "from": "generate_response_node",
+    "to": "background_learning",
+    "label": "fires fire-and-forget"
+   },
+   {
+    "from": "temporal-truth-protocol",
+    "to": "storage-timestamp",
+    "label": "distinguishes"
+   },
+   {
+    "from": "temporal-truth-protocol",
+    "to": "narrative-date",
+    "label": "distinguishes"
+   },
+   {
+    "from": "temporal-truth-protocol",
+    "to": "current-date",
+    "label": "distinguishes"
+   },
+   {
+    "from": "format-memory-context",
+    "to": "storage-timestamp",
+    "label": "strips"
+   },
+   {
+    "from": "generate-response",
+    "to": "format-memory-context",
+    "label": "calls"
+   },
+   {
+    "from": "generate-response",
+    "to": "temporal-anchor-rule",
+    "label": "applies"
+   },
+   {
+    "from": "generate-response",
+    "to": "narrative-date",
+    "label": "reads as event date"
+   },
+   {
+    "from": "hyde-node",
+    "to": "howlongago-guard",
+    "label": "enforces"
+   },
+   {
+    "from": "hyde-node",
+    "to": "current-date",
+    "label": "reads anchor from"
+   },
+   {
+    "from": "learning-node",
+    "to": "cross-session-ledger",
+    "label": "builds"
+   },
+   {
+    "from": "learning-node",
+    "to": "narrative-date",
+    "label": "persists to memory"
+   },
+   {
+    "from": "eval-runner",
+    "to": "current-date",
+    "label": "feeds per chunk/question"
+   },
+   {
+    "from": "cross-session-ledger",
+    "to": "temporal-anchor-rule",
+    "label": "supplies dated facts to"
+   },
+   {
+    "from": "numeric-protocol",
+    "to": "numeric-binding",
+    "label": "requires"
+   },
+   {
+    "from": "numeric-protocol",
+    "to": "precision-hierarchy",
+    "label": "requires"
+   },
+   {
+    "from": "numeric-protocol",
+    "to": "numeric-ledger",
+    "label": "requires"
+   },
+   {
+    "from": "learn-node",
+    "to": "numeric-binding",
+    "label": "enforces (rule 8)"
+   },
+   {
+    "from": "learn-node",
+    "to": "precision-hierarchy",
+    "label": "enforces (rule 10)"
+   },
+   {
+    "from": "learn-node",
+    "to": "learn-llm",
+    "label": "calls"
+   },
+   {
+    "from": "gen-node",
+    "to": "numeric-ledger",
+    "label": "builds before summing"
+   },
+   {
+    "from": "gen-node",
+    "to": "conflict-table",
+    "label": "builds on divergent values"
+   },
+   {
+    "from": "gen-node",
+    "to": "gen-llm",
+    "label": "calls"
+   },
+   {
+    "from": "gen-node",
+    "to": "required-data",
+    "label": "triggers on cross-contamination"
+   },
+   {
+    "from": "query4",
+    "to": "gen-node",
+    "label": "feeds numeric memories to"
+   },
+   {
+    "from": "ordered-seq",
+    "to": "numeric-binding",
+    "label": "preserves exact units for"
+   },
+   {
+    "from": "conflict-table",
+    "to": "required-data",
+    "label": "escalates to when unresolved"
+   },
+   {
+    "from": "gen-llm",
+    "to": "required-data-flag",
+    "label": "emits in pass-1 JSON"
+   },
+   {
+    "from": "gen-llm",
+    "to": "hyde-queries",
+    "label": "emits"
+   },
+   {
+    "from": "generate-response-node",
+    "to": "extract-target-queries",
+    "label": "calls"
+   },
+   {
+    "from": "extract-target-queries",
+    "to": "dynamic-queries",
+    "label": "feeds (unioned)"
+   },
+   {
+    "from": "hyde-queries",
+    "to": "dynamic-queries",
+    "label": "feeds"
+   },
+   {
+    "from": "required-data-flag",
+    "to": "fallback-search",
+    "label": "triggers"
+   },
+   {
+    "from": "dynamic-queries",
+    "to": "fallback-search",
+    "label": "drives queries"
+   },
+   {
+    "from": "fallback-search",
+    "to": "semantic-db",
+    "label": "searches"
+   },
+   {
+    "from": "fallback-search",
+    "to": "episodic-db",
+    "label": "searches"
+   },
+   {
+    "from": "fallback-search",
+    "to": "fallback-dedupe",
+    "label": "merges via"
+   },
+   {
+    "from": "fallback-dedupe",
+    "to": "override-command",
+    "label": "expands context for"
+   },
+   {
+    "from": "override-command",
+    "to": "gen-llm",
+    "label": "regenerates with (no re-flag)"
+   },
+   {
+    "from": "generate-response-node",
+    "to": "background-learning",
+    "label": "persists expanded ctx to"
+   },
+   {
+    "from": "discover-skills",
+    "to": "skill-md",
+    "label": "parses"
+   },
+   {
+    "from": "discover-skills",
+    "to": "tools-export",
+    "label": "reads"
+   },
+   {
+    "from": "discover-skills",
+    "to": "skill-registry",
+    "label": "builds"
+   },
+   {
+    "from": "select-skills",
+    "to": "skill-registry",
+    "label": "reads catalog from"
+   },
+   {
+    "from": "select-skills",
+    "to": "router-llm",
+    "label": "calls"
+   },
+   {
+    "from": "route-tools-node",
+    "to": "select-skills",
+    "label": "calls"
+   },
+   {
+    "from": "route-tools-node",
+    "to": "load-skill",
+    "label": "calls"
+   },
+   {
+    "from": "load-skill",
+    "to": "skill-registry",
+    "label": "reads"
+   },
+   {
+    "from": "route-tools-node",
+    "to": "generate-node",
+    "label": "feeds skill_markdown"
+   },
+   {
+    "from": "generate-node",
+    "to": "load-skill",
+    "label": "calls for tools"
+   },
+   {
+    "from": "generate-node",
+    "to": "react-loop",
+    "label": "runs"
+   },
+   {
+    "from": "react-loop",
+    "to": "gen-llm",
+    "label": "invokes bound"
+   },
+   {
+    "from": "select-skills",
+    "to": "progressive-disclosure",
+    "label": "implements"
+   },
+   {
+    "from": "skills",
+    "to": "tools-export",
+    "label": "export"
+   },
+   {
+    "from": "react-loop",
+    "to": "skills",
+    "label": "executes tools of"
+   },
+   {
+    "from": "gpt-4o-mini",
+    "to": "hyde-prompt",
+    "label": "runs"
+   },
+   {
+    "from": "gpt-4o-mini",
+    "to": "tag-prompt",
+    "label": "runs"
+   },
+   {
+    "from": "gpt-4o-mini",
+    "to": "router-prompt",
+    "label": "runs"
+   },
+   {
+    "from": "gpt-4.1",
+    "to": "system-instruction",
+    "label": "runs"
+   },
+   {
+    "from": "gpt-4.1",
+    "to": "learn-vector",
+    "label": "runs"
+   },
+   {
+    "from": "gpt-5",
+    "to": "binary-judge",
+    "label": "runs"
+   },
+   {
+    "from": "hyde-prompt",
+    "to": "system-instruction",
+    "label": "feeds context to"
+   },
+   {
+    "from": "tag-prompt",
+    "to": "final-user-prompt",
+    "label": "selects rules for"
+   },
+   {
+    "from": "system-instruction",
+    "to": "required-data",
+    "label": "can raise"
+   },
+   {
+    "from": "required-data",
+    "to": "fallback-prompt",
+    "label": "triggers"
+   },
+   {
+    "from": "fallback-prompt",
+    "to": "final-user-prompt",
+    "label": "mirrors but forbids re-flag"
+   },
+   {
+    "from": "system-instruction",
+    "to": "learn-vector",
+    "label": "answer feeds"
+   },
+   {
+    "from": "system-instruction",
+    "to": "learn-broad",
+    "label": "answer feeds"
+   },
+   {
+    "from": "system-instruction",
+    "to": "learn-procedural",
+    "label": "answer feeds"
+   },
+   {
+    "from": "binary-judge",
+    "to": "system-instruction",
+    "label": "grades output of"
+   },
+   {
+    "from": "run_serial",
+    "to": "longmemeval",
+    "label": "loads"
+   },
+   {
+    "from": "run_serial",
+    "to": "chunk_history",
+    "label": "calls"
+   },
+   {
+    "from": "chunk_history",
+    "to": "feed_chunks",
+    "label": "feeds 8-msg chunks to"
+   },
+   {
+    "from": "feed_chunks",
+    "to": "get_quarq_response",
+    "label": "calls (skip_learning=False)"
+   },
+   {
+    "from": "get_quarq_response",
+    "to": "ingestion_prompt",
+    "label": "routed via"
+   },
+   {
+    "from": "get_quarq_response",
+    "to": "bg_learning",
+    "label": "fires"
+   },
+   {
+    "from": "bg_learning",
+    "to": "faiss_store",
+    "label": "persists to"
+   },
+   {
+    "from": "get_quarq_response",
+    "to": "bg_learning",
+    "label": "awaits before final Q (guards)"
+   },
+   {
+    "from": "run_serial",
+    "to": "binary_judge",
+    "label": "calls"
+   },
+   {
+    "from": "binary_judge",
+    "to": "gpt5",
+    "label": "invokes"
+   },
+   {
+    "from": "run_serial",
+    "to": "results_json",
+    "label": "writes"
+   },
+   {
+    "from": "run_parallel",
+    "to": "run_serial",
+    "label": "reuses chunk/judge/feed logic of"
+   },
+   {
+    "from": "run_parallel",
+    "to": "faiss_store",
+    "label": "isolates per worker AGENT_ID"
+   },
+   {
+    "from": "run_sample",
+    "to": "run_parallel",
+    "label": "drives via base import"
+   },
+   {
+    "from": "monitor",
+    "to": "results_json",
+    "label": "polls & speaks"
+   },
+   {
+    "from": "node_dispatcher",
+    "to": "chat_endpoint",
+    "label": "forwards prompts to"
+   },
+   {
+    "from": "main_py",
+    "to": "chat_endpoint",
+    "label": "exposes"
+   },
+   {
+    "from": "main_py",
+    "to": "wipe_endpoint",
+    "label": "exposes"
+   },
+   {
+    "from": "chat_endpoint",
+    "to": "get_quarq_response",
+    "label": "calls"
+   },
+   {
+    "from": "wipe_endpoint",
+    "to": "wipe_api",
+    "label": "calls"
+   },
+   {
+    "from": "get_quarq_response",
+    "to": "agent_state",
+    "label": "builds"
+   },
+   {
+    "from": "get_quarq_response",
+    "to": "app_graph",
+    "label": "ainvokes"
+   },
+   {
+    "from": "app_graph",
+    "to": "openai_models",
+    "label": "calls"
+   },
+   {
+    "from": "app_graph",
+    "to": "pending_learning",
+    "label": "registers tasks in"
+   },
+   {
+    "from": "app_graph",
+    "to": "local_memory",
+    "label": "persists to"
+   },
+   {
+    "from": "wipe_api",
+    "to": "pending_learning",
+    "label": "drains"
+   },
+   {
+    "from": "wipe_api",
+    "to": "local_memory",
+    "label": "clears"
+   },
+   {
+    "from": "env_config",
+    "to": "main_py",
+    "label": "guards (USER_ID)"
+   },
+   {
+    "from": "env_config",
+    "to": "local_memory",
+    "label": "selects (AGENT_ID)"
+   },
+   {
+    "from": "agent_v1",
+    "to": "txt_memory",
+    "label": "persists to"
+   },
+   {
+    "from": "agent_v1",
+    "to": "agent_v2",
+    "label": "evolves into"
+   },
+   {
+    "from": "agent_v2",
+    "to": "vmm",
+    "label": "introduces"
+   },
+   {
+    "from": "vmm",
+    "to": "supabase",
+    "label": "persists to (v2/v3)"
+   },
+   {
+    "from": "agent_v2",
+    "to": "agent_v3",
+    "label": "evolves into"
+   },
+   {
+    "from": "agent_v3",
+    "to": "hyde",
+    "label": "adds"
+   },
+   {
+    "from": "agent_v3",
+    "to": "agent_py",
+    "label": "evolves into"
+   },
+   {
+    "from": "agent_py",
+    "to": "faiss",
+    "label": "migrates to"
+   },
+   {
+    "from": "vmm",
+    "to": "faiss",
+    "label": "rewritten onto (agent.py)"
+   },
+   {
+    "from": "agent_py",
+    "to": "required_data",
+    "label": "adds"
+   },
+   {
+    "from": "required_data",
+    "to": "faiss",
+    "label": "re-queries"
+   },
+   {
+    "from": "agent_py",
+    "to": "artifact_extract",
+    "label": "adds"
+   },
+   {
+    "from": "artifact_extract",
+    "to": "faiss",
+    "label": "feeds episodic memory"
+   },
+   {
+    "from": "hyde",
+    "to": "faiss",
+    "label": "feeds search probes"
+   },
+   {
+    "from": "langgraph",
+    "to": "hyde",
+    "label": "runs in retrieve node"
+   }
+  ]
+ }
+}

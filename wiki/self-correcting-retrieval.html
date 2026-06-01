@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Self-Correcting Retrieval · Quarq Agent Wiki</title>
+<meta name="description" content="During generation, the model is told to stay skeptical of its retrieved context and emit flags:['REQUIRED_DATA'] plus three short hyde_queries wheneve">
+<meta name="generator" content="quarq-wiki">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"TechArticle","headline":"Self-Correcting Retrieval - Quarq Agent","description":"During generation, the model is told to stay skeptical of its retrieved context and emit flags:[\"REQUIRED_DATA\"] plus three short hyde_queries wheneve","about":"Quarq Agent codebase","isPartOf":{"@type":"WebSite","name":"Quarq Agent Wiki"},"keywords":"REQUIRED_DATA flag, hyde_queries, Targeted fallback search, CRITICAL OVERRIDE / FALLBACK mode, extract_target_queries_from_thinking, Entity hijacking / eager matching ban, Cross-contamination, fallback_dedupe"}
+</script>
+</head>
+<body data-page="self-correcting-retrieval">
+<div class="scrim"></div>
+<aside id="sidebar"></aside>
+<div class="page">
+  <header id="topbar">
+    <button id="menu-toggle" aria-label="Toggle navigation">&#9776;</button>
+    <nav id="breadcrumb"></nav>
+    <div id="search-box">
+      <input id="search-input" type="search" placeholder="Search the wiki...  (press /)" autocomplete="off" spellcheck="false">
+      <div id="search-results"></div>
+    </div>
+    <button id="theme-toggle" aria-label="Toggle theme">&#9728;&#65039;</button>
+  </header>
+  <div class="content"><div class="content-grid">
+    <main class="content-inner">
+<div class="page-title-wrap">
+  <div class="eyebrow">Reasoning</div>
+  <h1>Self-Correcting Retrieval</h1>
+  <p class="lead">A two-pass generation loop where the model flags its own missing evidence, the runtime re-searches at a looser threshold, and a strict override forbids guessing on the rebuttal pass.</p>
+  <div class="tag-row">
+    <span class="badge badge--type">agent.py:2410</span>
+    <span class="badge badge--concept">REQUIRED_DATA loop</span>
+    <span class="badge badge--model">gpt-4.1</span>
+    <span class="badge badge--concept">threshold 0.28</span>
+    <span class="badge badge--warn">single fallback pass</span>
+    <span class="badge badge--concept">self-correction</span>
+  </div>
+</div>
+
+<section id="overview">
+  <h2 id="overview-h">Overview</h2>
+  <div class="summary">
+    <p>During generation the model is told to stay skeptical of its <a href="retrieval-pipeline.html#overview">retrieved context</a> and to emit <code>flags:["REQUIRED_DATA"]</code> plus three short <code>hyde_queries</code> whenever it detects missing variables, scope mismatches, unresolved references, or cross-contamination between distinct entities. The runtime (<code class="fileref">agent.py:1954</code> <code>generate_response_node</code>) detects that flag, runs a targeted fallback vector search at threshold <strong>0.28</strong> over both the semantic and episodic stores, merges results with the original context, and regenerates exactly once under a CRITICAL OVERRIDE prompt. That second pass is forbidden from triggering <code>REQUIRED_DATA</code> again and must explicitly say the information is not available rather than guess or merge mismatched entities.</p>
+  </div>
+  <p>This is the runtime embodiment of the README's design slogan: <em>"aggressive about recall but conservative about truth"</em> (<code class="fileref">README.md:339</code>). Pass 1 answers normally when evidence is sufficient; when it is not, the model writes its own retry queries instead of letting the runtime guess at re-search terms. The loop is bounded at exactly one extra retrieval, so the cost is capped while still rescuing a class of multi-memory questions that nearest-neighbor recall alone would miss.</p>
+  <pre class="mermaid">flowchart TD
+  P1[Pass 1: gen_llm] --&gt; J{flags has REQUIRED_DATA<br/>AND dynamic_queries?}
+  J -- no --&gt; OUT[Answer or placeholder]
+  J -- yes --&gt; FB[Fallback search 0.28<br/>semantic + episodic]
+  FB --&gt; M[fallback_dedupe<br/>merge with original ctx]
+  M --&gt; P2[Pass 2: CRITICAL OVERRIDE<br/>no re-flag, no guess]
+  P2 --&gt; OUT
+  OUT --&gt; ST[persist expanded ctx to state]
+  ST --&gt; BG[background_memory_update]</pre>
+</section>
+
+<section id="concepts">
+  <h2 id="concepts-h">Key Concepts</h2>
+  <dl class="deflist">
+    <dt>REQUIRED_DATA flag</dt>
+    <dd>A string the model adds to the JSON <code>"flags"</code> array on pass 1 to signal that its retrieved context lacks the exact evidence to answer. It leaves <code>agent_response</code> empty and supplies <code>hyde_queries</code>. Detection is a literal <code>"REQUIRED_DATA" in flags</code> membership check at <code class="fileref">agent.py:2410</code> and <code class="fileref">agent.py:2416</code>.</dd>
+    <dt>hyde_queries</dt>
+    <dd>Exactly 3 short (2-3 word) keyword queries the model emits alongside <code>REQUIRED_DATA</code>, naming the precise missing entity/variable. The runtime uses them verbatim as fallback search queries (<code class="fileref">agent.py:2398</code>, <code class="fileref">agent.py:2420</code>). See the broader <a href="retrieval-pipeline.html#concepts">HyDE planning</a> on the retrieval page.</dd>
+    <dt>Targeted fallback search</dt>
+    <dd>The second retrieval pass: <code>semantic_db.search</code> and <code>episodic_db.search</code> run for every dynamic query with <code>top_k=20, threshold=0.28</code>, gathered concurrently via <code>asyncio.gather</code> (<code class="fileref">agent.py:2420</code>). Backed by the <a href="vector-store.html#overview">FAISS vector store</a>.</dd>
+    <dt>CRITICAL OVERRIDE / FALLBACK mode</dt>
+    <dd>The <code>override_command</code> prepended to the pass-2 user prompt that puts the model in FALLBACK mode, bans re-using <code>REQUIRED_DATA</code>, enforces strict entity isolation, and mandates an "information is not enough" answer if the exact target is still missing (<code class="fileref">agent.py:2458</code>).</dd>
+    <dt>extract_target_queries_from_thinking</dt>
+    <dd>Helper (<code class="fileref">agent.py:265</code>) that harvests dynamic query terms from the model's <code>&lt;thinking&gt;</code> block by parsing <code>target_nouns:{...}</code> / <code>target:...</code> patterns, filtering a stopword set, and deduping. Its output is unioned into <code>dynamic_queries</code> only when <code>REQUIRED_DATA</code> fired (<code class="fileref">agent.py:2410</code>).</dd>
+    <dt>Entity hijacking / eager matching ban</dt>
+    <dd>The protocol rule forbidding the model from applying numbers/dates/facts attached to a generic or different-named entity to the specific requested target, even when contextual clues suggest a match (<code class="fileref">agent.py:2019</code>, <code class="fileref">agent.py:2462</code>). Closely related to <a href="quantitative-reasoning.html#concepts">numeric attribution</a>.</dd>
+    <dt>Cross-contamination</dt>
+    <dd>When retrieved context holds multiple distinct entities of the same type (e.g., a Mumbai trip and a Tokyo trip) and the model must NOT mix their facts/prices/timelines; this is an explicit <code>REQUIRED_DATA</code> trigger (<code class="fileref">agent.py:2023</code>).</dd>
+    <dt>fallback_dedupe</dt>
+    <dd>An inline dedupe (<code class="fileref">agent.py:2426</code>) that keys memory lines by their <code>[ID: &lt;uuid&gt;]</code> and merges fallback results WITH the original <code>sem_ctx_to_save</code> / <code>epi_ctx_to_save</code> so the regeneration sees both old and newly fetched memories (<code class="fileref">agent.py:2436</code>).</dd>
+    <dt>Partial qualifier / category mismatch disclosure</dt>
+    <dd>Narrow exceptions in the override allowing a transparent answer when an exact qualifier label is missing but a small unambiguous matched set exists, or a single date-matched acquisition event names a source person (<code class="fileref">agent.py:2463</code>).</dd>
+  </dl>
+</section>
+
+<section id="implementation">
+  <h2 id="implementation-h">Implementation Highlights</h2>
+  <p>The whole loop lives inside <code>generate_response_node</code> (<code class="fileref">agent.py:1954</code>). The contributing pieces — the protocol prompt, the JSON schema, the flag detector, the fallback search, the merge, and the override — are described below in execution order.</p>
+
+  <h3 id="flag-detection">Flag detection and dynamic query assembly</h3>
+  <p>After pass-1 JSON parsing, the runtime reads <code>flags</code> and <code>hyde_queries</code>, then separately harvests target nouns from the thinking block. If <code>REQUIRED_DATA</code> is present it unions the thinking-derived <code>target_queries</code> into the model-supplied <code>hyde_queries</code> (deduped, order-preserving). The fallback only fires when both <code>REQUIRED_DATA</code> is set AND <code>dynamic_queries</code> is non-empty.</p>
+  <pre><code class="language-python">target_queries = extract_target_queries_from_thinking(raw_text)
+if target_queries:
+    print("Target Queries:")
+    print(target_queries)
+
+if "REQUIRED_DATA" in flags and target_queries:
+    dynamic_queries = _dedupe_keep_order(list(dynamic_queries) + target_queries)
+
+print("New dynamic Queries:")
+print(dynamic_queries)
+
+if "REQUIRED_DATA" in flags and dynamic_queries:
+    print(f"🔄 [Self-Correction] Agent requested specific data. Queries: {dynamic_queries}")
+
+    # Run targeted search using the LLM's exact keyword pairs
+    fb_sem_tasks = [semantic_db.search(sq, top_k=20, threshold=0.28) for sq in dynamic_queries]
+    fb_epi_tasks = [episodic_db.search(sq, top_k=20, threshold=0.28) for sq in dynamic_queries]</code></pre>
+  <p class="muted"><code class="fileref">agent.py:2405</code></p>
+
+  <h3 id="merge-original">Fallback merges new results with the ORIGINAL context</h3>
+  <p>A common bug would be to replace the context with only fallback hits. Instead <code>fallback_dedupe</code> is fed the new per-query result blocks PLUS the original <code>sem_ctx_to_save</code> / <code>epi_ctx_to_save</code>, keying lines by UUID so nothing already retrieved is lost. The merged blocks are re-sorted newest-to-oldest and capped at 70 lines, then the saved-context variables are overwritten so <a href="architecture.html#overview">LangGraph state</a> and <a href="learning-pipeline.html#overview">background learning</a> use the expanded set.</p>
+  <pre><code class="language-python">def fallback_dedupe(results_list):
+    unique = {}
+    for block in results_list:
+        if not block: continue
+        for line in block.split('\n'):
+            match = re.search(r"\[ID: ([0-9a-fA-F\-]{36})\]", line)
+            if match: unique[match.group(1)] = line
+    return "\n".join(unique.values())
+
+# 🛠️ FIXED: Pass both the new results AND the old context into the deduplicator!
+combined_sem = fallback_dedupe(fb_sem_results + [sem_ctx_to_save])
+combined_epi = fallback_dedupe(fb_epi_results + [epi_ctx_to_save])
+
+new_sem_ctx = sort_memories_by_recency(combined_sem, max_lines=70)
+new_epi_ctx = sort_memories_by_recency(combined_epi, max_lines=70)
+
+# Update context variables for state tracking
+sem_ctx_to_save = new_sem_ctx
+epi_ctx_to_save = new_epi_ctx</code></pre>
+  <p class="muted"><code class="fileref">agent.py:2426</code></p>
+
+  <h3 id="critical-override">The CRITICAL OVERRIDE prompt bans re-triggering and guessing</h3>
+  <p>The pass-2 prompt opens by declaring FALLBACK mode and explicitly forbidding <code>REQUIRED_DATA</code> again. It enforces strict entity isolation: data on a generic/unnamed entity may not be applied to a named target. If the exact target still lacks its variables, the model MUST state the info is not enough rather than guess. This is the core "aggressive recall, conservative truth" design.</p>
+  <pre><code class="language-text">CRITICAL OVERRIDE: You are currently in FALLBACK mode. You have been provided with the expanded database search you requested. You are FORBIDDEN from using the "REQUIRED_DATA" flag again.
+
+FINAL VERIFICATION (STRICT ENTITY ISOLATION): Look at the expanded data provided. Does it contain the EXACT required variables explicitly linked to the specific target requested by the user?
+- EAGER MATCHING BAN: You are STRICTLY FORBIDDEN from taking data (dates, numbers, facts) attached to a generic, unnamed, or broadly described entity and applying it to a highly specific Proper Noun or named entity. ...
+- If NO (the exact target is STILL missing its required variables ...): You MUST explicitly state that the information provided is not enough to answer the question. Do not guess or assume.</code></pre>
+  <p class="muted"><code class="fileref">agent.py:2458</code></p>
+
+  <h3 id="regeneration">Pass-2 regeneration reuses the SAME system instruction</h3>
+  <p>The fallback assembles fresh <code>new_messages = system_instruction + chat_history + a new HumanMessage</code> carrying the override command, grounding rules, the MEMORY STATE / CONFLICT / TEMPORAL ANCHOR rules, the expanded context, and the user prompt. It invokes <code>gen_llm</code> (<span class="badge badge--model">gpt-4.1</span>, temperature 0) exactly once; there is no loop, so the override's "no <code>REQUIRED_DATA</code> again" rule is the only thing preventing infinite recursion.</p>
+  <pre><code class="language-python">new_messages = [SystemMessage(content=system_instruction)] + list(state["chat_history"]) + [HumanMessage(content=new_user_prompt)]
+
+print("🧠 [Self-Correction] New context loaded. Re-generating JSON response...")
+fallback_response = await gen_llm.ainvoke(new_messages)</code></pre>
+  <p class="muted"><code class="fileref">agent.py:2591</code></p>
+
+  <h3 id="param-table">Pass-1 vs pass-2 at a glance</h3>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Aspect</th><th>Pass 1 (primary)</th><th>Pass 2 (fallback)</th></tr></thead>
+      <tbody>
+        <tr><td>Model</td><td><code>gen_llm</code> gpt-4.1, temp 0</td><td><code>gen_llm</code> gpt-4.1, temp 0 (same)</td></tr>
+        <tr><td>System instruction</td><td>full protocol incl. REQUIRED_DATA</td><td>identical system instruction</td></tr>
+        <tr><td>Human turn</td><td><code>final_user_prompt</code></td><td><code>override_command</code> + expanded ctx</td></tr>
+        <tr><td>Retrieval threshold</td><td>0.28 (deep) or 0.38 (standard)</td><td>hardcoded 0.28</td></tr>
+        <tr><td>top_k per query</td><td>HyDE planner controlled</td><td>20</td></tr>
+        <tr><td>JSON shape allowed</td><td>normal answer OR REQUIRED_DATA</td><td>empty-flags answer only</td></tr>
+        <tr><td>May emit REQUIRED_DATA?</td><td>yes</td><td>forbidden</td></tr>
+        <tr><td>Stores re-searched</td><td>semantic + episodic + procedural</td><td>semantic + episodic only</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 id="schema-diff">Pass-1 vs pass-2 JSON schema differ on flags</h3>
+  <p>Pass 1 instructs the model to return either a normal answer <code>{agent_response, flags:[], hyde_queries:[]}</code> OR the request shape <code>{agent_response:"", flags:["REQUIRED_DATA"], hyde_queries:[...]}</code> (<code class="fileref">agent.py:2060</code>). The fallback schema only offers the empty-flags answer shape (<code class="fileref">agent.py:2563</code>), structurally signaling that re-flagging is not an option.</p>
+  <pre><code class="language-text">After &lt;/thinking&gt;, return only this JSON shape:
+{
+    "agent_response": "final answer for the user",
+    "flags": [],
+    "hyde_queries": []
+}</code></pre>
+  <p class="muted"><code class="fileref">agent.py:2563</code></p>
+</section>
+
+<section id="deep">
+  <h2 id="deep-h">Deep Dive &amp; Edge Cases</h2>
+
+  <details>
+    <summary>The four (plus one) trigger classes in the protocol prompt</summary>
+    <p>The system instruction (<code class="fileref">agent.py:2017</code>) enumerates the gaps that MUST trigger the flag. Each maps to a concrete failure the runtime is trying to prevent:</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Trigger class</th><th>What it catches</th></tr></thead>
+        <tbody>
+          <tr><td>Missing Variables &amp; Scope Mismatches</td><td>numbers exist but belong to a DIFFERENT target/storyline than requested</td></tr>
+          <tr><td>Broad vs. Specific Gap</td><td>context has the overarching total but the requested sub-phase/item is missing</td></tr>
+          <tr><td>Recommendation Blindspots</td><td>open-ended advice asked, but dislikes/past constraints are unknown</td></tr>
+          <tr><td>Unresolved References</td><td>generic pronouns ("my latest vehicle") only match categorical data</td></tr>
+          <tr><td>Ambiguous / Cross-Contamination</td><td>multiple distinct entities of the same type; mixing their facts is forbidden</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>On trigger, the model leaves <code>agent_response</code> empty, adds <code>REQUIRED_DATA</code>, and supplies exactly 3 keyword queries of 2-3 words each (<code class="fileref">agent.py:2025</code>).</p>
+  </details>
+
+  <details>
+    <summary>How extract_target_queries_from_thinking harvests terms</summary>
+    <p>The helper parses the <code>&lt;thinking&gt;</code> block (or the whole text if none) for <code>target_nouns:{...}</code> / <code>target_keywords:{...}</code> braces, splits on <code>,;|</code>, and tokenizes words, then drops a ~40-word stopword set (action, count, date, order, total, visit, when, where, which, etc.) plus literals like <code>none</code>/<code>unknown</code>. A second tolerant branch handles brace-less lines that contain two <code>target:</code> markers. Output is deduped preserving order.</p>
+    <pre><code class="language-python">keyword_blocks = re.findall(
+    r"target(?:_nouns?|_keywords?)?\s*:\s*\{\{?([^{}\n]+?)\}?\}",
+    source,
+    flags=re.IGNORECASE,
+)
+
+for block in keyword_blocks:
+    for term in re.split(r"[,;|]", block):
+        for word in re.findall(r"[A-Za-z0-9][A-Za-z0-9_-]*", term):
+            clean = word.strip().lower()
+            if (
+                clean
+                and clean not in target_noun_stopwords
+                and clean not in {"nouns", "noun", "keywords", "none", "unknown"}
+            ):
+                target_terms.append(clean)</code></pre>
+    <p class="muted"><code class="fileref">agent.py:319</code></p>
+  </details>
+
+  <details>
+    <summary>What happens to the answer after pass 2</summary>
+    <p>Only <code>agent_response</code> is read back from the fallback JSON (<code class="fileref">agent.py:2608</code>). Residual <code>&lt;thinking&gt;</code> blocks are stripped, and if the final output is empty the runtime falls through to a generic placeholder string (<code class="fileref">agent.py:2621</code>). The expanded <code>sem_ctx_to_save</code> / <code>epi_ctx_to_save</code> are returned into LangGraph state and passed to <code>background_memory_update</code> (<code class="fileref">agent.py:2644</code>), so a successful self-correction also improves what the turn <a href="learning-pipeline.html#overview">learns</a>.</p>
+  </details>
+
+  <details>
+    <summary>Edge case: flag set, but no usable queries</summary>
+    <p>The trigger is <code>"REQUIRED_DATA" in flags and dynamic_queries</code>. If the model sets the flag but returns no <code>hyde_queries</code> and the thinking block yields no target nouns, <code>dynamic_queries</code> stays empty, self-correction is skipped, and the empty pass-1 <code>agent_response</code> falls through to the placeholder. The flag becomes a silent no-op.</p>
+  </details>
+</section>
+
+<section id="gotchas">
+  <h2 id="gotchas-h">Insights &amp; Gotchas</h2>
+
+  <div class="callout callout--design">
+    <p class="callout__title">Exactly one fallback pass; recursion prevented only by prompt</p>
+    <p>There is no loop or counter guarding the fallback. <code>gen_llm.ainvoke(new_messages)</code> runs once (<code class="fileref">agent.py:2594</code>), and the model is merely <em>told</em> not to re-emit <code>REQUIRED_DATA</code>. If pass 2 still emits the flag, nothing re-searches — only <code>agent_response</code> is read from <code>fb_data</code> (<code class="fileref">agent.py:2608</code>), so the flag is silently ignored.</p>
+  </div>
+
+  <div class="callout callout--insight">
+    <p class="callout__title">Fallback threshold 0.28 equals the "deep" HyDE threshold</p>
+    <p>The first retrieval pass uses a dynamic threshold of 0.28 (deep) or 0.38 (standard) chosen by the <a href="retrieval-pipeline.html#implementation">HyDE planner</a> (<code class="fileref">agent.py:1744</code>). The fallback hardcodes 0.28, so a <code>REQUIRED_DATA</code> correction always retrieves at the widest recall, even if pass 1 ran at the stricter 0.38.</p>
+  </div>
+
+  <div class="callout callout--surprise">
+    <p class="callout__title">Original context is preserved, not replaced</p>
+    <p>Despite the name "fallback search", the regeneration sees a superset: new per-query hits unioned with the original semantic/episodic context via UUID-keyed dedupe (<code class="fileref">agent.py:2436</code>). The comment "🛠️ FIXED: Pass both..." implies an earlier version dropped the original context, which would have made pass 2 worse than pass 1 on already-found evidence.</p>
+  </div>
+
+  <div class="callout callout--warning">
+    <p class="callout__title">Thinking-harvested queries can rescue or pollute the search</p>
+    <p><code>extract_target_queries_from_thinking</code> runs unconditionally on <code>raw_text</code>, but its results are only merged when <code>REQUIRED_DATA</code> fired (<code class="fileref">agent.py:2410</code>). A model that flagged with weak <code>hyde_queries</code> can still get good queries from its own <code>target_nouns</code> reasoning — but noise in the thinking block can equally pollute the fallback search terms.</p>
+  </div>
+
+  <div class="callout callout--note">
+    <p class="callout__title">Procedural context is never re-searched</p>
+    <p>The fallback only re-runs <code>semantic_db</code> and <code>episodic_db</code> searches. <a href="memory-system.html#concepts">Procedural context</a> is taken straight from <code>state.get("procedural_context", "")</code> unchanged (<code class="fileref">agent.py:2452</code>), so <code>REQUIRED_DATA</code> only widens recall of facts and events, never strict rules.</p>
+  </div>
+
+  <div class="callout callout--gotcha">
+    <p class="callout__title">Debug prints dump full LLM output to stdout</p>
+    <p>Both passes unconditionally print raw model content inside "🐞 [DEBUG]" banners (<code class="fileref">agent.py:2383</code> and <code class="fileref">agent.py:2601</code>). These are production code paths, not gated by a debug flag, so every generation and every fallback leaks full thinking + JSON to logs.</p>
+  </div>
+</section>
+
+<section id="related">
+  <h2 id="related-h">Related</h2>
+  <div class="relbox">
+    <div>
+      <h4>Uses</h4>
+      <ul>
+        <li><a href="retrieval-pipeline.html#overview">Retrieval Pipeline</a> — HyDE queries, thresholds, hybrid search</li>
+        <li><a href="vector-store.html#overview">Vector Store (FAISS)</a> — <code>semantic_db.search</code> / <code>episodic_db.search</code></li>
+        <li><a href="memory-system.html#concepts">Memory System</a> — semantic, episodic, procedural layers</li>
+        <li><a href="prompts.html#overview">Prompt Catalog</a> — the REQUIRED_DATA and CRITICAL OVERRIDE prompts</li>
+      </ul>
+    </div>
+    <div>
+      <h4>Used by</h4>
+      <ul>
+        <li><a href="generation.html#overview">Generation &amp; ReAct</a> — hosts the two-pass loop</li>
+        <li><a href="learning-pipeline.html#overview">Learning Pipeline</a> — consumes the expanded context</li>
+        <li><a href="benchmarks.html#overview">Benchmarks &amp; Eval</a> — self-correction lifts multi-memory recall scores</li>
+      </ul>
+    </div>
+    <div>
+      <h4>See also</h4>
+      <ul>
+        <li><a href="quantitative-reasoning.html#concepts">Quantitative Reasoning</a> — numeric attribution &amp; scope checks</li>
+        <li><a href="temporal-reasoning.html#overview">Temporal Reasoning</a> — storage vs. event time anchoring</li>
+        <li><a href="architecture.html#overview">Architecture</a> — the LangGraph node graph</li>
+        <li><a href="surprises.html#overview">Surprises &amp; Gotchas</a> — more non-obvious decisions</li>
+        <li><a href="glossary.html#overview">Glossary</a> — concept index</li>
+      </ul>
+    </div>
+  </div>
+  <div class="pill-links">
+    <a href="data-flow.html#overview">Request Lifecycle</a>
+    <a href="evolution.html#overview">Agent Evolution</a>
+    <a href="index.html#overview">Home</a>
+  </div>
+</section>
+    </main>
+    <nav id="toc"></nav>
+  </div></div>
+  <footer class="page-footer"></footer>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

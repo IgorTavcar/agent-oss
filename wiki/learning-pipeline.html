@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Learning Pipeline · Quarq Agent Wiki</title>
+<meta name="description" content="After each non-benchmark turn, generate_response_node spawns a fire-and-forget background task (bounded by a Semaphore(4)) that runs four LLM editors ">
+<meta name="generator" content="quarq-wiki">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"TechArticle","headline":"Learning Pipeline - Quarq Agent","description":"After each non-benchmark turn, generate_response_node spawns a fire-and-forget background task (bounded by a Semaphore(4)) that runs four LLM editors ","about":"Quarq Agent codebase","isPartOf":{"@type":"WebSite","name":"Quarq Agent Wiki"},"keywords":"learn_vector_memory, learn_broad_episodic_memory, learn_procedural_memory, execute_procedural_action, ADD/UPDATE/DELETE protocol, background_memory_update, bounded_learning / fire-and-forget, LEARNING_SEMAPHORE(4)"}
+</script>
+</head>
+<body data-page="learning-pipeline">
+<div class="scrim"></div>
+<aside id="sidebar"></aside>
+<div class="page">
+  <header id="topbar">
+    <button id="menu-toggle" aria-label="Toggle navigation">&#9776;</button>
+    <nav id="breadcrumb"></nav>
+    <div id="search-box">
+      <input id="search-input" type="search" placeholder="Search the wiki...  (press /)" autocomplete="off" spellcheck="false">
+      <div id="search-results"></div>
+    </div>
+    <button id="theme-toggle" aria-label="Toggle theme">&#9728;&#65039;</button>
+  </header>
+  <div class="content"><div class="content-grid">
+    <main class="content-inner">
+
+      <div class="page-title-wrap">
+        <div class="eyebrow">Memory &amp; Retrieval</div>
+        <h1>Learning Pipeline</h1>
+        <p class="lead">A fire-and-forget, never-drop background consolidation engine that distills every conversation into semantic facts, episodic capsules, and procedural rules via an ADD/UPDATE/DELETE protocol.</p>
+        <div class="tag-row">
+          <span class="badge badge--model">gpt-4.1 (learn_llm)</span>
+          <span class="badge badge--concept">fire-and-forget learning</span>
+          <span class="badge badge--concept">ADD/UPDATE/DELETE</span>
+          <span class="badge badge--type">Semaphore(4)</span>
+          <span class="badge badge--warn">never-drop retry</span>
+          <span class="badge"><code class="fileref">agent.py:2667</code></span>
+        </div>
+      </div>
+
+      <section id="overview">
+        <h2 id="overview-h">Overview</h2>
+        <div class="summary">
+          <p>After each non-benchmark turn, <code class="fileref">generate_response_node</code> spawns a <strong>fire-and-forget</strong> background task (bounded by a <code>Semaphore(4)</code>) that runs four LLM editors in parallel: two <code>learn_vector_memory</code> passes (Semantic + Episodic) with deterministic <a href="structured-artifacts.html#overview">structured-artifact</a> injection, <code>learn_broad_episodic_memory</code> for high-fidelity recall capsules, and <code>learn_procedural_memory</code> for behavioral rules. Each editor emits an <code>{"actions":[...]}</code> JSON of ADD/UPDATE/DELETE commands that mutate the <a href="vector-store.html#overview">FAISS-backed vector DBs</a> (or a local <code>rules.json</code> for procedural). All learners are wrapped in <code>persistent_network_retry</code>, an infinite exponential-backoff loop that never drops a task; tasks are tracked in <code>PENDING_LEARNING_TASKS</code> so <a href="benchmarks.html#overview">benchmark queries</a> can synchronize before answering.</p>
+        </div>
+
+        <p>The user never waits for any of this. Generation returns the answer the instant it is ready, then learning runs detached in the background. The pipeline is the write side of the <a href="memory-system.html#overview">memory system</a>; the <a href="retrieval-pipeline.html#overview">retrieval pipeline</a> is the read side. Learning is deliberately <em>not</em> a LangGraph node (see <a href="#gotchas">Insights &amp; Gotchas</a>).</p>
+
+        <pre class="mermaid">flowchart LR
+  G[generate_response_node] --&gt;|create_task| B[bounded_learning]
+  B --&gt;|acquire| S[Semaphore 4]
+  B --&gt;|register| P[PENDING_LEARNING_TASKS]
+  B --&gt; U[background_memory_update]
+  U --&gt;|gather| V1[learn_vector Semantic]
+  U --&gt;|gather| V2[learn_vector Episodic]
+  U --&gt;|gather| BE[learn_broad_episodic]
+  U --&gt;|gather| PR[learn_procedural]
+  V1 --&gt; SDB[(semantic_db)]
+  V2 --&gt; EDB[(episodic_db)]
+  BE --&gt; EDB
+  PR --&gt; RJ[(rules.json)]</pre>
+
+        <div class="stat-grid">
+          <div class="stat"><div class="stat__num">4</div><div class="stat__label">parallel LLM editors per turn</div></div>
+          <div class="stat"><div class="stat__num">4</div><div class="stat__label">max concurrent learning tasks</div></div>
+          <div class="stat"><div class="stat__num">&infin;</div><div class="stat__label">retries (never-drop)</div></div>
+          <div class="stat"><div class="stat__num">&le;6</div><div class="stat__label">broad recall capsules</div></div>
+        </div>
+      </section>
+
+      <section id="concepts">
+        <h2 id="concepts-h">Key Concepts</h2>
+        <dl class="deflist">
+          <dt>learn_vector_memory</dt>
+          <dd>Async editor (<code class="fileref">agent.py:2668</code>) run twice per turn &mdash; once as <code>memory_type='Semantic'</code>, once as <code>'Episodic'</code>. Builds a large type-specific prompt, calls <code>learn_llm</code>, parses an actions JSON, injects deterministic structured-artifact memories (Episodic only), and applies them to the matching vector DB via <code>db.execute_actions</code>.</dd>
+
+          <dt>learn_broad_episodic_memory</dt>
+          <dd>Complementary Episodic editor (<code class="fileref">agent.py:3026</code>) that stores up to <strong>6</strong> broader high-fidelity recall capsules (exact numbers, names, ordered sequences, replacement transitions) so future questions can recover answer-bearing context that atomic extraction would compress away. Always writes to <code>episodic_db</code>.</dd>
+
+          <dt>learn_procedural_memory</dt>
+          <dd>Editor (<code class="fileref">agent.py:3244</code>) that extracts only behavioral / formatting rules and personas (not facts or task details), emitting ADD/UPDATE/DELETE actions with <code>rule</code> / <code>target_entity</code> / <code>tags</code> / <code>reasoning</code> fields, applied by <code>execute_procedural_action</code>.</dd>
+
+          <dt>execute_procedural_action</dt>
+          <dd>Applier (<code class="fileref">agent.py:3191</code>) that mutates the local <code>rules.json</code> file (<em>not</em> a vector DB) inside <code>asyncio.to_thread</code>; ADD assigns a fresh <code>uuid</code>, UPDATE/DELETE match by a 36-char UUID regex extracted from the <code>id</code> field.</dd>
+
+          <dt>ADD/UPDATE/DELETE protocol</dt>
+          <dd>The uniform action grammar every editor emits as <code>{"actions":[...]}</code>. ADD inserts new info, UPDATE merges details into an existing record by <code>id</code> (preserving old entities), DELETE removes a revoked / superseded record by <code>id</code>. Empty turns return <code>{"actions":[]}</code>.</dd>
+
+          <dt>background_memory_update</dt>
+          <dd>Async orchestrator (<code class="fileref">agent.py:3445</code>) that <code>asyncio.gather</code>s all four learners in parallel for one turn, passing each memory type its own context plus cross-type <code>related_context</code>, and prints aggregate token / time metrics.</dd>
+
+          <dt>bounded_learning / fire-and-forget</dt>
+          <dd>Inner wrapper (<code class="fileref">agent.py:2639</code>) in <code>generate_response_node</code> that acquires <code>LEARNING_SEMAPHORE</code> then calls <code>background_memory_update</code>; launched via <code>asyncio.create_task</code> so the user gets the response instantly while learning runs detached.</dd>
+
+          <dt>LEARNING_SEMAPHORE(4)</dt>
+          <dd>Global <code>asyncio.Semaphore(4)</code> (<code class="fileref">agent.py:99</code>) capping concurrent background learning tasks at 4 to bound DB-save / LLM-call concurrency across overlapping turns.</dd>
+
+          <dt>PENDING_LEARNING_TASKS</dt>
+          <dd>Global set (<code class="fileref">agent.py:100</code>) tracking active background tasks; each task is <code>add()</code>'d on spawn and <code>discard()</code>'d via <code>add_done_callback</code>. Enables benchmark sync and pre-wipe draining.</dd>
+
+          <dt>persistent_network_retry</dt>
+          <dd>Decorator (<code class="fileref">agent.py:133</code>) wrapping all four learners in an infinite <code>while True</code> loop with exponential backoff (3s&rarr;60s cap) and no timeout by default &mdash; it never drops a learning task, retrying forever until success.</dd>
+        </dl>
+      </section>
+
+      <section id="implementation">
+        <h2 id="implementation-h">Implementation Highlights</h2>
+
+        <h3 id="fire-and-forget">Learning is fired fire-and-forget from generation</h3>
+        <p>At the end of <a href="generation.html#overview">generate_response_node</a>, when <code>skip_learning</code> is False, an inner <code>bounded_learning()</code> coroutine acquires <code>LEARNING_SEMAPHORE</code> before running <code>background_memory_update</code>, then is launched with <code>asyncio.create_task</code> and registered / auto-unregistered in <code>PENDING_LEARNING_TASKS</code>. The user gets the final response immediately while learning runs detached &mdash; this is the core latency-hiding design.</p>
+        <pre><code class="language-python"># Define a safe wrapper that respects the 4-task limit
+async def bounded_learning():
+    async with LEARNING_SEMAPHORE:
+        await background_memory_update(
+            state["user_prompt"],
+            final_output,
+            sem_ctx_to_save,  # Pass updated Semantic context here
+            epi_ctx_to_save,  # Pass updated Episodic context here
+            state.get("procedural_context", ""),
+            state.get("current_date")
+        )
+
+# Fire-and-forget, but track it in the global set
+task = asyncio.create_task(bounded_learning())
+PENDING_LEARNING_TASKS.add(task)
+task.add_done_callback(PENDING_LEARNING_TASKS.discard)</code></pre>
+        <p class="caption">Fire-and-forget learning with Semaphore(4) gate and task tracking &mdash; <code class="fileref">agent.py:2639</code></p>
+
+        <h3 id="parallel-fanout">Four editors run in parallel per turn</h3>
+        <p><code>background_memory_update</code> <code>asyncio.gather</code>s two <code>learn_vector_memory</code> calls (Semantic against <code>semantic_db</code>, Episodic against <code>episodic_db</code>), one <code>learn_broad_episodic_memory</code>, and one <code>learn_procedural_memory</code>. Each vector learner also receives a cross-type <code>related_context</code> (the OTHER type's memories, read-only) so it can avoid creating duplicates across the semantic / episodic split.</p>
+        <pre><code class="language-python">semantic_related_ctx = f"[Episodic]\n{episodic_ctx}" if episodic_ctx else ""
+episodic_related_ctx = f"[Semantic]\n{semantic_ctx}" if semantic_ctx else ""
+
+results = await asyncio.gather(
+    learn_vector_memory(
+        semantic_db, "Semantic", user_prompt, ai_resp, semantic_ctx, current_date, semantic_related_ctx
+    ),
+    learn_vector_memory(
+        episodic_db, "Episodic", user_prompt, ai_resp, episodic_ctx, current_date, episodic_related_ctx
+    ),
+    learn_broad_episodic_memory(
+        user_prompt, ai_resp, episodic_ctx, current_date, episodic_related_ctx,
+    ),
+    learn_procedural_memory(user_prompt, ai_resp, procedural_ctx),
+)</code></pre>
+        <p class="caption">Parallel fan-out of the four memory editors &mdash; <code class="fileref">agent.py:3459</code></p>
+
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Editor</th><th>Target store</th><th>Writes per turn</th><th>Specialty</th></tr></thead>
+            <tbody>
+              <tr><td><code>learn_vector_memory</code> (Semantic)</td><td><code>semantic_db</code> (FAISS)</td><td>unbounded actions</td><td>Atomic durable identity facts</td></tr>
+              <tr><td><code>learn_vector_memory</code> (Episodic)</td><td><code>episodic_db</code> (FAISS)</td><td>actions + injected artifacts</td><td>Event narrative + forced artifact rows</td></tr>
+              <tr><td><code>learn_broad_episodic_memory</code></td><td><code>episodic_db</code> (FAISS)</td><td>&le; 6 capsules</td><td>High-fidelity recall capsules</td></tr>
+              <tr><td><code>learn_procedural_memory</code></td><td><code>rules.json</code> (file)</td><td>rule actions</td><td>Behavioral / formatting rules</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="artifact-injection">Deterministic structured-artifact injection (Episodic only)</h3>
+        <p>For Episodic learning, <a href="structured-artifacts.html#overview">extract_structured_artifact_memories</a> deterministically pulls high-signal units from markdown tables, explicit artifact blocks, recommendation lists, factual numbered items, and ordered sequences (capped at <code>MAX_STRUCTURED_ARTIFACT_MEMORIES = 60</code>). Any extracted unit not already present in the LLM's actions is force-appended as an ADD &mdash; so tables / lists survive even if the model compresses them. This runs only for <code>memory_type == "Episodic"</code>.</p>
+        <pre><code class="language-python">if memory_type == "Episodic":
+    existing_contents = {
+        str(act.get("content", "")).strip()
+        for act in actions
+        if isinstance(act, dict)
+    }
+    for memory in structured_artifact_memories:
+        if memory not in existing_contents:
+            actions.append({"action": "ADD", "content": memory})
+            existing_contents.add(memory)
+
+actions_executed += await db.execute_actions(actions)</code></pre>
+        <p class="caption">Force-injecting deterministic artifact units into Episodic actions &mdash; <code class="fileref">agent.py:2979</code></p>
+
+        <h3 id="json-fallback">Robust JSON parsing with raw-text fallback</h3>
+        <p>Each editor extracts model text via <code>extract_pure_text</code> (handles Gemini list / dict shapes, strips thinking), then <code>extract_json_block</code> isolates the outermost <code>{"actions":[]}</code> object. On <code>json.JSONDecodeError</code> the learner does not give up &mdash; it falls back to splitting raw lines into ADD actions. Any OTHER exception is re-raised so the persistent retry decorator retries the whole pass.</p>
+        <pre><code class="language-python">except json.JSONDecodeError:
+    # FALLBACK PARSER: If the LLM just dumped raw text instead of JSON
+    print(f"[Warning] {memory_type} Editor returned raw text, falling back to ADD action.")
+    clean_content = re.sub(
+        r"^(Semantic|Episodic):\s*", "", content,
+        flags=re.IGNORECASE | re.MULTILINE,
+    )
+    lines = clean_content.split("\n")
+    fallback_actions = [
+        {"action": "ADD", "content": line.strip()}
+        for line in lines if line.strip()
+    ]
+    actions_executed += await db.execute_actions(fallback_actions)
+
+except Exception as e:
+    print(f"[Error] Memory Execution failed: {e}")
+    raise e  # Signal the decorator to retry the whole process</code></pre>
+        <p class="caption">JSON fallback parser vs re-raise-for-retry &mdash; <code class="fileref">agent.py:2992</code></p>
+
+        <h3 id="procedural-store">Procedural rules persist to JSON, vectors to FAISS</h3>
+        <p><code>learn_procedural_memory</code> does not touch the vector store. <code>execute_procedural_action</code> runs <code>mutate_rules</code> inside <code>asyncio.to_thread</code>, loading / saving <code>rules.json</code>. ADD assigns a fresh <code>uuid</code> + <code>agent_id</code> + timestamps; UPDATE / DELETE locate the record by extracting a 36-char UUID from the <code>id</code> via regex. Vector ADDs instead embed the content and run a 0.95-cosine duplicate guard (see <a href="vector-store.html#implementation">Vector Store</a>).</p>
+        <pre><code class="language-python">if act_type == "ADD":
+    if self.index.ntotal &gt; 0:
+        scores, _ = self.index.search(vector, 1)
+        if scores[0][0] &gt;= 0.95:
+            print(f"[Memory] Skipped duplicate {self.memory_type} ADD.")
+            return 0</code></pre>
+        <p class="caption">Vector-DB 0.95 cosine duplicate-ADD guard &mdash; <code class="fileref">agent.py:1078</code></p>
+      </section>
+
+      <section id="deep">
+        <h2 id="deep-h">Deep Dive &amp; Edge Cases</h2>
+
+        <details>
+          <summary>persistent_network_retry: the never-drop loop</summary>
+          <p>All four learners are decorated with <code>@persistent_network_retry(initial_delay=3.0, max_delay=60.0, timeout=None)</code>. Unlike <code>network_retry</code> (4 attempts then raises), this is an infinite <code>while True</code> loop: on any exception it logs and retries after exponential backoff capped at 60s, forever. With <code>timeout=None</code> it awaits the nested DB loop without killing it. This guarantees no memory is silently lost.</p>
+          <pre><code class="language-python">def persistent_network_retry(initial_delay=2.0, max_delay=60.0, timeout=None):
+    """
+    An infinite retry loop for background tasks.
+    It will NEVER drop the task. It keeps trying forever until it succeeds.
+    """
+    def decorator(func):
+        @wraps(func)
+        async def wrapper(*args, **kwargs):
+            delay = initial_delay
+            attempt = 1
+            while True:  # INFINITE LOOP
+                try:
+                    if timeout:
+                        return await asyncio.wait_for(func(*args, **kwargs), timeout=timeout)
+                    else:
+                        return await func(*args, **kwargs)
+                except asyncio.TimeoutError:
+                    print(f"[Persistent Queue] {func.__name__} hung for {timeout}s ...")
+                except Exception as e:
+                    print(f"[Persistent Queue] {func.__name__} failed ({e}) ...")
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, max_delay)
+                attempt += 1
+        return wrapper
+    return decorator</code></pre>
+          <p class="caption"><code class="fileref">agent.py:133</code></p>
+        </details>
+
+        <details>
+          <summary>Benchmark synchronization: draining pending saves</summary>
+          <p>For final benchmark questions (<code>skip_learning=True</code>), <a href="retrieval-pipeline.html#overview">retrieve_memories_node</a> first awaits every task in <code>PENDING_LEARNING_TASKS</code> with <code>return_exceptions=True</code>. Because chunk-ingestion turns fire learning in the background, this barrier guarantees all prior facts are durably written before the answer query reads from the vector DB &mdash; otherwise the benchmark could query stale memory.</p>
+          <pre><code class="language-python">global PENDING_LEARNING_TASKS
+if state.get("skip_learning", False) and PENDING_LEARNING_TASKS:
+    print(f"[Benchmark Sync] Waiting for {len(PENDING_LEARNING_TASKS)} background chunks to finish saving to DB...")
+    await asyncio.gather(*PENDING_LEARNING_TASKS, return_exceptions=True)
+    print("[Benchmark Sync] All memories saved. Proceeding with retrieval.")</code></pre>
+          <p class="caption"><code class="fileref">agent.py:1522</code></p>
+        </details>
+
+        <details>
+          <summary>Memory-ingestion turns are unwrapped before learning</summary>
+          <p>Prompts starting with <em>"Review and remember this conversation history:"</em> are detected by <code>is_memory_ingestion_prompt</code>; the wrapper is stripped via <code>unwrap_memory_ingestion_prompt</code> and the fixed acknowledgement (<code>MEMORY_INGESTION_ACK</code>) is blanked so the editors learn from the payload, not the scaffolding. The editors also enter a "MEMORY INGESTION MODE" and are told not to date events merely because the wrapper says "remember".</p>
+          <pre><code class="language-python">ingestion_turn = is_memory_ingestion_prompt(user_prompt)
+source_user_prompt = unwrap_memory_ingestion_prompt(user_prompt)
+source_ai_response = (
+    ""
+    if ingestion_turn and str(ai_response).strip() == MEMORY_INGESTION_ACK
+    else ai_response
+)</code></pre>
+          <p class="caption"><code class="fileref">agent.py:2740</code></p>
+        </details>
+
+        <details>
+          <summary>Broad episodic capsules are hard-capped at 6</summary>
+          <p>The broad-episodic prompt instructs the model to "Return no more than 6 actions," and the parser additionally slices the list to <code>[:6]</code> before executing against <code>episodic_db</code>. It is explicitly told not to DELETE useful atomic memories merely because it is adding a broader capsule. This makes the broad pass a small, additive overlay on top of the atomic Episodic pass.</p>
+        </details>
+
+        <details>
+          <summary>Why learning state still flows back into LangGraph</summary>
+          <p>Even though learning is detached, <code>generate_response_node</code> returns the updated <code>semantic_context</code> and <code>episodic_context</code> in its node output so LangGraph state stays consistent for the rest of the run. The detached task receives those same contexts by closure (<code>sem_ctx_to_save</code> / <code>epi_ctx_to_save</code>), so the learner sees exactly what the generator saw.</p>
+        </details>
+      </section>
+
+      <section id="gotchas">
+        <h2 id="gotchas-h">Insights &amp; Gotchas</h2>
+
+        <div class="callout callout--surprise">
+          <p class="callout__title">update_memories_node is dead code &mdash; learning is NOT a graph node</p>
+          <p><code>update_memories_node</code> (<code class="fileref">agent.py:3374</code>) and <code>route_after_generation</code> (<code class="fileref">agent.py:3510</code>) exist but are commented out of the workflow. The compiled graph is <code>START &rarr; retrieve_memories &rarr; route_tools &rarr; generate_response &rarr; END</code>. Real learning happens fire-and-forget <em>inside</em> <code>generate_response_node</code>, not via a LangGraph node. Reading <code>update_memories_node</code> alone gives a misleading mental model &mdash; see <code class="fileref">agent.py:3518</code> and the <a href="architecture.html#overview">Architecture</a> page.</p>
+        </div>
+
+        <div class="callout callout--gotcha">
+          <p class="callout__title">"importance threshold" is prompt-only, not a numeric gate</p>
+          <p><code>learn_vector_memory</code>'s docstring says "with strict isolation and an importance threshold," but there is NO numeric importance / score gate in the learning path (<code class="fileref">agent.py:2677</code>). Importance is enforced purely by prompt instructions (drop greetings / emotions / filler; extract enduring info that will still be true in 5 years). The only numeric gate that actually runs is the 0.95-cosine duplicate-ADD skip at <code class="fileref">agent.py:1081</code>. Do not expect a tunable threshold constant.</p>
+        </div>
+
+        <div class="callout callout--warning">
+          <p class="callout__title">Never-drop retry can pin a task forever on a persistent error</p>
+          <p><code>persistent_network_retry</code> with <code>timeout=None</code> loops <code>while True</code> with no max attempts (<code class="fileref">agent.py:143</code>). A deterministic failure (e.g. content that always raises in <code>execute_actions</code>) will retry forever, keeping the task in <code>PENDING_LEARNING_TASKS</code> indefinitely. That would make <code>wait_for_pending_learning_before_wipe</code> and the benchmark-sync <code>gather()</code> hang on a task that never completes.</p>
+        </div>
+
+        <div class="callout callout--insight">
+          <p class="callout__title">The Semaphore caps concurrency but the task is still fire-and-forget</p>
+          <p><code>LEARNING_SEMAPHORE</code> is acquired <em>inside</em> <code>bounded_learning</code>, which is wrapped in <code>asyncio.create_task</code> (<code class="fileref">agent.py:2640</code>). So <code>create_task</code> always returns immediately; if 4 tasks already hold the semaphore, new tasks queue (suspended at <code>async with</code>) rather than block the response path. The cap throttles in-flight DB / LLM work, it does not delay the user.</p>
+        </div>
+
+        <div class="callout callout--design">
+          <p class="callout__title">Two Episodic writers, one Semantic writer</p>
+          <p>Episodic memory is written by BOTH <code>learn_vector_memory(Episodic)</code> (atomic facts + injected artifacts) AND <code>learn_broad_episodic_memory</code> (&le; 6 broad recall capsules), both targeting <code>episodic_db</code>. Semantic has only one writer. This intentional redundancy trades storage for recall: atomic facts answer precise queries, broad capsules preserve answer-bearing context the atomic pass would compress (<code class="fileref">agent.py:3170</code>).</p>
+        </div>
+
+        <div class="callout callout--tip">
+          <p class="callout__title">Cross-type related_context prevents duplicate facts across the split</p>
+          <p>Each vector learner gets the OTHER memory type as read-only <code>related_context</code> (the Semantic learner sees Episodic, and vice versa). The prompt's "DUPLICATE &amp; UPDATE DECISION" rule (<code class="fileref">agent.py:2874</code>) tells the model to scan both blocks and avoid creating a conflicting numeric version when the same event already exists in the other type &mdash; this is how the system keeps the <a href="memory-system.html#concepts">semantic / episodic layers</a> from diverging.</p>
+        </div>
+      </section>
+
+      <section id="related">
+        <h2 id="related-h">Related</h2>
+        <div class="relbox">
+          <div>
+            <h4>Uses</h4>
+            <ul>
+              <li><a href="vector-store.html#overview">Vector Store (FAISS)</a> &mdash; execute_actions, 0.95 dup guard</li>
+              <li><a href="structured-artifacts.html#overview">Structured Artifacts</a> &mdash; deterministic injection</li>
+              <li><a href="prompts.html#overview">Prompt Catalog</a> &mdash; the four editor prompts</li>
+              <li><a href="temporal-reasoning.html#overview">Temporal Reasoning</a> &mdash; event-date attachment rules</li>
+            </ul>
+          </div>
+          <div>
+            <h4>Used by</h4>
+            <ul>
+              <li><a href="generation.html#overview">Generation &amp; ReAct</a> &mdash; spawns the background task</li>
+              <li><a href="data-flow.html#overview">Request Lifecycle</a> &mdash; the learn step of a turn</li>
+              <li><a href="benchmarks.html#overview">Benchmarks &amp; Eval</a> &mdash; awaits PENDING_LEARNING_TASKS</li>
+              <li><a href="api-deployment.html#overview">API &amp; Deployment</a> &mdash; drains tasks before wipe</li>
+            </ul>
+          </div>
+          <div>
+            <h4>See also</h4>
+            <ul>
+              <li><a href="memory-system.html#overview">Memory System</a> &mdash; the three memory layers</li>
+              <li><a href="retrieval-pipeline.html#overview">Retrieval Pipeline</a> &mdash; the read side</li>
+              <li><a href="architecture.html#overview">Architecture</a> &mdash; why it is not a graph node</li>
+              <li><a href="surprises.html#overview">Surprises &amp; Gotchas</a> &mdash; dead code &amp; sharp edges</li>
+              <li><a href="glossary.html#overview">Glossary</a> &mdash; concept index</li>
+            </ul>
+          </div>
+        </div>
+        <div class="pill-links">
+          <a href="memory-system.html#concepts">Memory layers</a>
+          <a href="vector-store.html#implementation">FAISS internals</a>
+          <a href="structured-artifacts.html#implementation">Artifact extraction</a>
+          <a href="benchmarks.html#deep">Benchmark sync</a>
+          <a href="generation.html#implementation">generate_response_node</a>
+        </div>
+      </section>
+
+    </main>
+    <nav id="toc"></nav>
+  </div></div>
+  <footer class="page-footer"></footer>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-core.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
